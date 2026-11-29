@@ -1,2 +1,7 @@
+*.blp binary
 *.tga binary
+*.png binary
+*.jpg binary
+*.ogg binary
+*.mp3 binary
 *.sh text eol=lf

@@ -1,0 +1,10 @@
+# Too big for git: the demo video and release zips stay local (everything else in media/ is committed).
+media/**/*.mp4
+media/**/*.mov
+media/**/*.mkv
+media/**/*.zip
+
+# The packager's local output, Python caches and virtual environments
+.release/
+__pycache__/
+.venv/
