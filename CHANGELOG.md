@@ -1,5 +1,16 @@
 # AutoRunSteer
 
+## v1.4.0
+
+- New, off by default: steer the autorun with the left stick instead of the camera stick, for
+  one-handed play. While you steer, left/right on the left stick turns your character instead of
+  strafing, and the camera stick only moves the camera. `/autorunsteer leftstick on|off`, and
+  `/autorunsteer turnspeed <0.1-20>` for how fast it turns (default 1).
+- New options page in Options → AddOns → AutoRunSteer, with every setting: steering on/off, hold time,
+  left stick steering and its turn speed, and turning while casting.
+- `/autorunsteer status` also shows the left stick setting, the turn speed and the game's tank-turn
+  value.
+
 ## v1.3.0
 
 - The camera stick now turns your character while you cast or channel, and goes back to only moving
