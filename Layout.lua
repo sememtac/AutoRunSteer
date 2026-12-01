@@ -119,11 +119,19 @@ function Layout.CanChange()
 end
 
 -- Puts the steering layout for a stick ("left" or "right") in, aiming the camera with it or not
--- yet, or takes it out (nil). False if the game refused it; the layout is out then.
+-- yet, or takes it out (nil). False if the game refused it; the layout is out then. The game refuses
+-- these calls in combat (and reports each one to the player), so in combat it isn't asked: false.
 function Layout.Set(stick, aim)
-	aim = stick ~= nil and aim ~= false;
+	-- (No layout has no aim: nil, as currentAim is then, so asking for none again changes nothing.)
+	if stick then
+		aim = aim ~= false;
+	else
+		aim = nil;
+	end
 	if stick == current and aim == currentAim then
 		return true;
+	elseif InCombatLockdown() then
+		return false;
 	end
 	if stick then
 		-- (Switching sticks mid-steer starts from the layout from before steering, not the steering one.)
@@ -147,7 +155,7 @@ function Layout.Set(stick, aim)
 		RemoveLayout(original);
 		original = nil;
 	end
-	current, currentAim = stick, stick and aim or nil;
+	current, currentAim = stick, aim;
 	return true;
 end
 
@@ -159,7 +167,7 @@ end
 -- The game closed while steering, so the saved steering layout loaded again: undoes it. True if
 -- there was one.
 function Layout.UndoLeftover()
-	if C_GamePad and C_GamePad.GetConfig and IsAddonLayout(GetLayout()) then
+	if not InCombatLockdown() and C_GamePad and C_GamePad.GetConfig and IsAddonLayout(GetLayout()) then
 		RemoveLayout(nil);
 		return true;
 	end

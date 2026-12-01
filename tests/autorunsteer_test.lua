@@ -63,8 +63,16 @@ local DEFAULT_LAYOUT = { name = "All Devices", configID = {}, rawButtonMappings 
 	{ stick = "Cursor", axisX = "RStickX", axisY = "RStickY" },
 } }
 local function deepCopy(t) local c = {} for k, v in pairs(t) do c[k] = type(v) == "table" and deepCopy(v) or v end return c end
--- refuse: "forbidden" (only Blizzard's UI may) or "blocked" (not in combat) - SetConfig then does nothing.
-local pad = { userLayout = nil, addonLayout = nil, inUse = deepCopy(DEFAULT_LAYOUT), refuse = nil, keepOnDelete = false, sets = 0 }
+-- refuse = "forbidden": only Blizzard's UI may - SetConfig then does nothing. In combat the game refuses
+-- SetConfig, DeleteConfig and ApplyConfigs, reporting each to the addon as blocked (counted in pad.blocked).
+local pad = { userLayout = nil, addonLayout = nil, inUse = deepCopy(DEFAULT_LAYOUT), refuse = nil, keepOnDelete = false, sets = 0, blocked = 0,
+	deletes = 0, applies = 0 }
+local function blockedInCombat()
+	if not InCombatLockdown() then return false end
+	pad.blocked = pad.blocked + 1
+	eventFrame.OnEvent(eventFrame, "ADDON_ACTION_BLOCKED", "AutoRunSteer", "UNKNOWN()")
+	return true
+end
 local eventFrame
 local layoutApi = {
 	GetConfig = function(id)
@@ -75,8 +83,9 @@ local layoutApi = {
 	GetAllConfigIDs = function() return (pad.addonLayout or pad.userLayout) and { {} } or {} end,
 	SetConfig = function(layout)
 		pad.sets = pad.sets + 1
+		if blockedInCombat() then return end
 		if pad.refuse then
-			eventFrame.OnEvent(eventFrame, pad.refuse == "forbidden" and "ADDON_ACTION_FORBIDDEN" or "ADDON_ACTION_BLOCKED", "AutoRunSteer", "C_GamePad.SetConfig()")
+			eventFrame.OnEvent(eventFrame, "ADDON_ACTION_FORBIDDEN", "AutoRunSteer", "C_GamePad.SetConfig()")
 			return
 		end
 		assert(type(layout.configID) == "table" and type(layout.stickConfigs) == "table", "a whole layout")
@@ -88,9 +97,15 @@ local layoutApi = {
 	end,
 	DeleteConfig = function(id)
 		assert(type(id) == "table" and id.vendorID == nil and id.productID == nil)
+		pad.deletes = pad.deletes + 1
+		if blockedInCombat() then return end
 		if not pad.keepOnDelete then pad.addonLayout = nil end
 	end,
-	ApplyConfigs = function() pad.inUse = deepCopy(pad.addonLayout or pad.userLayout or DEFAULT_LAYOUT) end,
+	ApplyConfigs = function()
+		pad.applies = pad.applies + 1
+		if blockedInCombat() then return end
+		pad.inUse = deepCopy(pad.addonLayout or pad.userLayout or DEFAULT_LAYOUT)
+	end,
 }
 local function setLayoutApi(on) for name, fn in pairs(layoutApi) do C_GamePad[name] = on and fn or nil end end
 local function stickInUse(name) for _, c in ipairs(pad.inUse.stickConfigs) do if c.stick == name then return c end end end
@@ -759,6 +774,9 @@ check(sticks() == "LStickX/PStickY RStickX/LStickY" and tank() == "1" and temp.G
 stopAll()
 check(stickInUse("Movement").axisY == "LStickY" and pad.addonLayout == nil and temp.GamePadRunThreshold == nil and temp.GamePadTankTurnSpeed == nil,
 	"stopping takes the layout out and deletes the saved one")
+local calls = pad.sets + pad.deletes + pad.applies
+slash("turnspeed 3"); slash("hold 0.6"); fire("PLAYER_STOPPED_MOVING"); fire("PLAYER_ENTERING_WORLD"); slash("turnspeed 1"); slash("hold 0.5")
+check(pad.sets + pad.deletes + pad.applies == calls, "not steering: settings and stops don't touch the controller layout")
 for _, exit in ipairs(exits) do
 	press(0.6)
 	local on = stickInUse("Movement").axisY == "PStickY" and runThreshold() == "0"
@@ -830,14 +848,19 @@ for _, exit in ipairs(exits) do
 		"camera stick steering ends on " .. exit[1])
 	slash("on"); stopAll()
 end
-combat, pad.refuse = true, "blocked"
+-- In combat the game refuses layout changes, so none are asked: the camera stick steers as in 1.4.
+combat = true
 printed = {}
 press(0.6)
-check(sticks() == "LStickX/LStickY RStickX/RStickY" and eff() == "2" and temp.GamePadTankTurnSpeed == nil,
-	"layout blocked in combat: the camera stick steers as it used to")
-check(table.concat(printed, " | "):find("the camera stick steers as it used to for this run", 1, true), "...and says so")
+check(sticks() == "LStickX/LStickY RStickX/RStickY" and eff() == "2" and temp.GamePadTankTurnSpeed == nil and pad.blocked == 0,
+	"in combat: no layout asked for, the camera stick steers as it used to")
+check(table.concat(printed, " | "):find("in combat the game doesn't let addons change the controller layout", 1, true), "...and says so")
 stopAll()
-combat, pad.refuse = false, nil
+printed = {}
+press(0.6)
+check(#printed == 0, "...once a session")
+stopAll()
+combat = false
 flags.GamePadTankTurnSpeed = nil; relogin()
 press(0.6)
 check(pad.addonLayout == nil and eff() == "2", "no tank-turn setting: no layout, the camera stick steers as it used to")
@@ -878,24 +901,48 @@ pad.keepOnDelete = true
 press(0.6); stopAll()
 check(stickInUse("Movement").axisY == "LStickY" and pad.addonLayout and pad.addonLayout.comment == nil, "delete didn't take: the game's own layout goes back")
 pad.keepOnDelete = false; layoutApi.DeleteConfig({}); layoutApi.ApplyConfigs()
--- The game blocks it in combat: tank turning with the up/down left on this time, without it after.
-combat, pad.refuse = true, "blocked"
-printed = {}
+-- In combat: tank turning with the up/down left on this time, the layout after.
+combat = true
 press(0.6)
 check(stickInUse("Movement").axisY == "LStickY" and pad.addonLayout == nil and tank() == "1" and runThreshold() == "0"
-	and temp.GamePadTurnWithCamera == nil, "layout blocked in combat: still tank-turning, with the up/down left")
-local said = table.concat(printed, " | ")
-check(said:find("wouldn't change the controller layout in combat", 1, true) and said:find("blocked C_GamePad.SetConfig() in combat", 1, true),
-	"...and says so: " .. said)
+	and temp.GamePadTurnWithCamera == nil and pad.blocked == 0, "in combat: still tank-turning, with the up/down left, nothing blocked")
 local sets = pad.sets
 slash("turnspeed 2")
-check(pad.sets == sets and tank() == "2", "no retry while this steer lasts")
+check(pad.sets == sets and tank() == "2", "no layout asked for while combat lasts")
 slash("turnspeed 1")
 stopAll()
-combat, pad.refuse = false, nil
+combat = false
 press(0.6)
 check(stickInUse("Movement").axisY == "PStickY", "after combat: the layout goes in again")
+-- Combat starting mid-steer: the layout comes out just before the lockdown (still allowed in the
+-- event), and goes back in once it's over.
+broadcast("PLAYER_REGEN_DISABLED"); combat = true
+check(pad.addonLayout == nil and stickInUse("Movement").axisY == "LStickY" and tank() == "1" and pad.blocked == 0,
+	"combat starts mid-steer: the layout comes out, tank turning goes on")
+StopAutoRun()
+check(pad.blocked == 0 and temp.GamePadTankTurnSpeed == nil, "stopping in combat: nothing asked of the layout")
+press(0.6)
+check(pad.blocked == 0 and pad.addonLayout == nil and tank() == "1", "steering again in combat: no layout, nothing blocked")
+combat = false; broadcast("PLAYER_REGEN_ENABLED")
+check(stickInUse("Movement").axisY == "PStickY" and pad.addonLayout and pad.blocked == 0, "combat over mid-steer: the layout goes back in")
 stopAll()
+broadcast("PLAYER_REGEN_DISABLED"); combat = true
+fire("PLAYER_LOGOUT") -- (a /reload in combat)
+check(pad.blocked == 0, "a /reload in combat: nothing blocked")
+combat = false; broadcast("PLAYER_REGEN_ENABLED")
+-- A leftover found at a login in combat is undone once combat ends.
+press(0.6)
+local leftoverInCombat = deepCopy(pad.addonLayout)
+stopAll()
+pad.addonLayout, pad.inUse = leftoverInCombat, deepCopy(leftoverInCombat)
+combat = true; relogin()
+check(pad.addonLayout ~= nil and pad.blocked == 0, "login in combat with a leftover: left alone for now")
+combat = false; broadcast("PLAYER_REGEN_ENABLED")
+check(pad.addonLayout == nil and stickInUse("Movement").axisY == "LStickY", "...undone once combat ends")
+-- Anything blocked is reported once a session at most.
+printed = {}
+fire("ADDON_ACTION_BLOCKED", "AutoRunSteer", "UNKNOWN()"); fire("ADDON_ACTION_BLOCKED", "AutoRunSteer", "UNKNOWN()")
+check(#printed <= 1, "a blocked action is reported once a session at most")
 -- The game keeps the layout but not the new up/down axis: treated as refused, and nothing left saved.
 pad.rejectAxisY = true
 printed = {}
@@ -1040,5 +1087,6 @@ panel:OnDefault()
 check(AutoRunSteerDB.introSeen == true, "Defaults don't bring the introduction back")
 setLayoutApi(false); relogin()
 
+check(pad.blocked == 0, "nothing the addon asked of the game was blocked, all suite long")
 io.write(failures == 0 and "ALL PASSED\n" or (failures .. " FAILURE(S)\n"))
 os.exit(failures == 0 and 0 or 1)

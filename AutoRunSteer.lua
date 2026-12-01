@@ -49,6 +49,10 @@ local overrides = {}; -- CVar name -> the temp value set on it
 local canTurnWithCamera, canTankTurn, canRunAlways, canSetCameraSpeed, canChangeLayout = false, false, false, false, false;
 local layoutRefused = false; -- the game refused this steer's layout
 local stickLetGo = false; -- the steering stick has been at rest since this steer began
+-- The game refuses controller layout changes in combat: combat starting takes the steering layout
+-- out (just before its lockdown), so a run in combat steers as in 1.4; combat ending puts it back.
+local inCombat = false;
+local combatNoted, blockedNoted = false, false; -- (said once a session)
 
 local holdKeys = nil;
 local holdElapsed = 0;
@@ -103,13 +107,14 @@ local function UpdateOverride()
 	local leftStick = Setting("leftStick");
 	-- Steering: the layout puts the sticks that way, the steering stick tank-turns, and turning
 	-- never slows the run to a walk (the run threshold).
-	local stick = (steering and canTankTurn and canChangeLayout and not layoutRefused) and (leftStick and "left" or "right") or nil;
+	local stick = (steering and canTankTurn and canChangeLayout and not layoutRefused and not inCombat)
+		and (leftStick and "left" or "right") or nil;
 	-- The left stick aims the camera only once it's been let go of: the thumb that clicked it to
 	-- start steering often pushes it too, which would tilt the camera all the way.
 	local aim = stick ~= "left" or stickLetGo;
-	if not Layout.Set(stick, aim) then
+	if not InCombatLockdown() and not Layout.Set(stick, aim) then
 		layoutRefused = true;
-		Print("the game wouldn't change the controller layout" .. (InCombatLockdown() and " in combat" or "")
+		Print("the game wouldn't change the controller layout"
 			.. (leftStick and ", so pushing the left stick up or down can end this run."
 				or ", so the camera stick steers as it used to for this run."));
 	end
@@ -182,11 +187,22 @@ local function AnyKeyDown(keys)
 	return #GetKeysDown(keys) > 0;
 end
 
+local function NoteCombat()
+	if not combatNoted and canChangeLayout and canTankTurn then
+		combatNoted = true;
+		Print("in combat the game doesn't let addons change the controller layout, so you steer as in 1.4 "
+			.. "until it ends.");
+	end
+end
+
 local function StartSteering()
 	if not Setting("enabled") then
 		return;
 	end
 	SetSteering(true);
+	if inCombat or InCombatLockdown() then
+		NoteCombat();
+	end
 	if not overrides[TURN_WITH_CAMERA_CVAR] and not overrides[TANK_TURN_CVAR] then
 		return;
 	end
@@ -265,6 +281,8 @@ frame:RegisterEvent("PLAYER_STOPPED_MOVING");
 frame:RegisterEvent("PLAYER_LOGOUT");
 frame:RegisterEvent("ADDON_ACTION_FORBIDDEN");
 frame:RegisterEvent("ADDON_ACTION_BLOCKED");
+frame:RegisterEvent("PLAYER_REGEN_DISABLED");
+frame:RegisterEvent("PLAYER_REGEN_ENABLED");
 frame:SetScript("OnEvent", function(self, event, ...)
 	if event == "ADDON_LOADED" then
 		if ... == ADDON_NAME then
@@ -272,6 +290,7 @@ frame:SetScript("OnEvent", function(self, event, ...)
 			AutoRunSteerDB.castTurn, AutoRunSteerDB.debug = nil, nil; -- (turning while casting and debug output went in 1.5)
 		end
 	elseif event == "PLAYER_LOGIN" then
+		inCombat = InCombatLockdown();
 		canTurnWithCamera = CanTempOverride(TURN_WITH_CAMERA_CVAR);
 		canTankTurn = CanTempOverride(TANK_TURN_CVAR);
 		canRunAlways = CanTempOverride(RUN_THRESHOLD_CVAR);
@@ -292,10 +311,27 @@ frame:SetScript("OnEvent", function(self, event, ...)
 		end
 	elseif event == "PLAYER_STARTED_MOVING" then
 		OnStartedMoving();
+	elseif event == "PLAYER_REGEN_DISABLED" then
+		-- (Combat's lockdown starts just after this event: the layout can still come out now.)
+		inCombat = true;
+		if Layout.Current() then
+			NoteCombat();
+		end
+		UpdateOverride();
+	elseif event == "PLAYER_REGEN_ENABLED" then
+		inCombat = false;
+		UpdateOverride();
+		-- (One left from a login or a /reload in combat.)
+		if not Layout.Current() then
+			Layout.UndoLeftover();
+		end
 	elseif event == "ADDON_ACTION_FORBIDDEN" or event == "ADDON_ACTION_BLOCKED" then
 		local addon, action = ...;
-		if addon == ADDON_NAME then
+		if addon == ADDON_NAME and not blockedNoted then
+			blockedNoted = true;
 			Print(("the game blocked %s%s."):format(tostring(action), event == "ADDON_ACTION_BLOCKED" and " in combat" or ""));
+		end
+		if addon == ADDON_NAME then
 			-- Only Blizzard's UI may change the controller layout: stop trying.
 			if event == "ADDON_ACTION_FORBIDDEN" and tostring(action):find("Config") then
 				canChangeLayout = false;

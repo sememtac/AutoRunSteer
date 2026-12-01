@@ -44,8 +44,9 @@ while you steer, the addon removes it at your next login; if you've removed the 
 sticks are mixed up, delete that file. On a controller with a touchpad, moving a finger up or down on
 the touchpad moves you while you steer.
 
-If the game won't let the addon change the layout (it says so in chat, for example in combat), that
-run steers as in 1.4: the camera stick turns you through "Turn Player with Camera" (the turn speed
+In combat the game doesn't let addons change the controller layout, so the addon doesn't ask: if
+combat starts while you steer, the layout comes out just before, and it goes back in when combat ends.
+A run in combat, or one where the game won't take the layout (it says so in chat), steers as in 1.4: the camera stick turns you through "Turn Player with Camera" (the turn speed
 then sets the game's camera speed, up to 5, once you've picked one), and the left stick turns you but
 pushing it up or down can end the run. Without the tank-turn setting, the camera stick steers that
 way every time, and the options page says so.

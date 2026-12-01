@@ -1,5 +1,13 @@
 # AutoRunSteer
 
+## v1.5.1
+
+- Fixed: "the game blocked UNKNOWN() in combat" filling the chat. The game doesn't let addons change
+  the controller layout in combat, so AutoRunSteer no longer asks: in combat you steer as in 1.4, and
+  if combat starts while you steer, the steering layout comes back when it ends.
+- Fixed: the controller layout was reloaded each time you stopped moving or changed a setting, even
+  when you weren't steering.
+
 ## v1.5.0
 
 - Steering mode works the same with either stick now. The steering stick's left/right turns your
