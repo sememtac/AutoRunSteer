@@ -1,23 +1,37 @@
 -- AutoRunSteer
 -- The gamepad "Turn Player with Camera" setting doesn't treat autorun as moving, so the camera
 -- stick can't steer an autorun. Keep holding the autorun button for a moment after starting
--- autorun to switch that setting to "always" until the autorun ends; a quick tap is a plain
--- autorun. The same override is held while you cast or channel, so the camera stick turns the
--- character mid-cast. Optionally the left stick steers instead: the game's tank-turn setting makes
--- left/right on the left stick turn the character rather than strafe, and the camera stick stays a
--- camera. The temp values never touch the saved settings.
+-- autorun to steer until the autorun ends; a quick tap is a plain autorun. While steering, the
+-- steering stick (the camera stick, or the left stick if picked) turns the character like a tank
+-- (the game's tank-turn setting) and aims the camera up and down, and the other stick swings the
+-- camera around: the controller layout (Layout.lua) puts the sticks that way. Neither stick moves
+-- you, so only autorun again ends the run. If the game won't take the layout, the camera stick
+-- steers through "Turn Player with Camera" (held at "always") and the left stick tank-turns, as in
+-- 1.4. The temp values and the layout never touch the saved settings.
 
 local ADDON_NAME, ns = ...;
+local Layout = ns.Layout;
 
-local CVAR = "GamePadTurnWithCamera";
+local TURN_WITH_CAMERA_CVAR = "GamePadTurnWithCamera";
 local ALWAYS_TURN_WITH_CAMERA = "2";
 -- "If non-zero, character turns like a tank from GamePad movement." Its scale isn't documented.
 local TANK_TURN_CVAR = "GamePadTankTurnSpeed";
 local MIN_TANK_TURN_SPEED, MAX_TANK_TURN_SPEED = 0.1, 20;
-local TANK_TURN_UNAVAILABLE = "can't override " .. TANK_TURN_CVAR .. " on this client, so the left stick can't steer; the camera stick steers instead.";
+-- The stick push (0-1) below which the character walks: 0 while tank turning, so turning never
+-- slows the run.
+local RUN_THRESHOLD_CVAR = "GamePadRunThreshold";
+local ALWAYS_RUN = "0";
+-- Without the steering layout the camera stick steers through the camera, at the game's camera
+-- turn speed: then that is set to the turn speed, kept within the range the game's own option
+-- allows. Until a turn speed is picked, it stays the game's.
+local CAMERA_SPEED_CVAR = "GamePadCameraYawSpeed";
+local MIN_CAMERA_SPEED, MAX_CAMERA_SPEED = 0.5, 5;
+local TEMP_CVARS = { TURN_WITH_CAMERA_CVAR, TANK_TURN_CVAR, RUN_THRESHOLD_CVAR, CAMERA_SPEED_CVAR };
+local LEFT_STICK_UNAVAILABLE = "can't override " .. TANK_TURN_CVAR
+	.. " on this client, so the left stick can't steer; the camera stick steers instead.";
 local MIN_HOLD_TIME, MAX_HOLD_TIME = 0.2, 2;
 -- The saved settings and their values when unset.
-local DEFAULTS = { enabled = true, holdTime = 0.5, leftStick = false, tankTurnSpeed = 1, castTurn = true };
+local DEFAULTS = { enabled = true, holdTime = 0.5, leftStick = false, tankTurnSpeed = 1 };
 local RUMBLE_INTENSITY, RUMBLE_TIME = 0.5, 0.15;
 -- A press that started moving this soon after an autorun hook belongs to that hook.
 local HOOK_TO_MOVE_WINDOW = 0.3;
@@ -30,10 +44,11 @@ local PAD_KEYS = {
 };
 
 local isSteering = false;
-local isCasting = false;
-local canOverride = false;
-local canTankTurn = false;
 local overrides = {}; -- CVar name -> the temp value set on it
+-- What this client lets the addon change (found at login).
+local canTurnWithCamera, canTankTurn, canRunAlways, canSetCameraSpeed, canChangeLayout = false, false, false, false, false;
+local layoutRefused = false; -- the game refused this steer's layout
+local stickLetGo = false; -- the steering stick has been at rest since this steer began
 
 local holdKeys = nil;
 local holdElapsed = 0;
@@ -41,12 +56,6 @@ local lastHookTime = -math.huge;
 
 local function Print(text)
 	print("|cff33ff99AutoRunSteer|r: " .. text);
-end
-
-local function Debug(text)
-	if AutoRunSteerDB and AutoRunSteerDB.debug then
-		Print("|cffaaaaaa" .. text .. "|r");
-	end
 end
 
 -- SetTempCVar refuses a setting that doesn't exist, is secure or is read-only. (pcall: a client
@@ -65,10 +74,14 @@ local function Setting(key)
 	return value;
 end
 
--- The left stick steers only if this client lets the tank-turn setting be overridden; otherwise
--- the camera stick still does.
+-- The left stick steers by tank turning, so it needs the tank-turn setting; otherwise the camera
+-- stick still does.
+local function CanSteerWithLeftStick()
+	return canTankTurn;
+end
+
 local function SteersWithLeftStick()
-	return Setting("leftStick") and canTankTurn;
+	return Setting("leftStick") and CanSteerWithLeftStick();
 end
 
 -- Sets (a value) or removes (nil) a temp value, only when that changes it.
@@ -86,17 +99,56 @@ end
 
 local function UpdateOverride()
 	local enabled = Setting("enabled");
-	local leftStick = SteersWithLeftStick();
-	local turnWithCamera = canOverride and enabled and ((isSteering and not leftStick) or (isCasting and Setting("castTurn")));
-	SetTempOverride(CVAR, turnWithCamera and ALWAYS_TURN_WITH_CAMERA or nil);
-	-- Tank turning only while steering, not while casting: forward/back on the left stick would
-	-- interrupt the cast. A new speed while it's on is set straight away.
-	local tankTurn = enabled and isSteering and leftStick;
+	local steering = enabled and isSteering;
+	local leftStick = Setting("leftStick");
+	-- Steering: the layout puts the sticks that way, the steering stick tank-turns, and turning
+	-- never slows the run to a walk (the run threshold).
+	local stick = (steering and canTankTurn and canChangeLayout and not layoutRefused) and (leftStick and "left" or "right") or nil;
+	-- The left stick aims the camera only once it's been let go of: the thumb that clicked it to
+	-- start steering often pushes it too, which would tilt the camera all the way.
+	local aim = stick ~= "left" or stickLetGo;
+	if not Layout.Set(stick, aim) then
+		layoutRefused = true;
+		Print("the game wouldn't change the controller layout" .. (InCombatLockdown() and " in combat" or "")
+			.. (leftStick and ", so pushing the left stick up or down can end this run."
+				or ", so the camera stick steers as it used to for this run."));
+	end
+	-- Without the layout, the left stick still tank-turns, and the camera stick steers through
+	-- "Turn Player with Camera".
+	local tankTurn = steering and canTankTurn and (Layout.Current() ~= nil or leftStick);
+	local cameraSteering = steering and not tankTurn;
+	SetTempOverride(TURN_WITH_CAMERA_CVAR, (canTurnWithCamera and cameraSteering) and ALWAYS_TURN_WITH_CAMERA or nil);
+	-- A new speed while it's on is set straight away.
 	SetTempOverride(TANK_TURN_CVAR, tankTurn and tostring(Setting("tankTurnSpeed")) or nil);
+	SetTempOverride(RUN_THRESHOLD_CVAR, (tankTurn and canRunAlways) and ALWAYS_RUN or nil);
+	-- Steering through the camera turns at the game's camera speed: the turn speed, once picked.
+	local picked = AutoRunSteerDB and AutoRunSteerDB.tankTurnSpeed;
+	SetTempOverride(CAMERA_SPEED_CVAR, (canTurnWithCamera and cameraSteering and picked and canSetCameraSpeed)
+		and tostring(math.max(MIN_CAMERA_SPEED, math.min(MAX_CAMERA_SPEED, picked))) or nil);
 end
 
+-- Watches the left stick from the start of a steer until it's at rest, then lets it aim.
+local letGoWatcher = CreateFrame("Frame");
+letGoWatcher:Hide();
+letGoWatcher:SetScript("OnUpdate", function(self)
+	if not isSteering then
+		self:Hide();
+	elseif Layout.IsStickAtRest("Left") then
+		self:Hide();
+		stickLetGo = true;
+		UpdateOverride();
+	end
+end);
+
 local function SetSteering(steering)
+	if steering and not isSteering then
+		stickLetGo = false;
+		letGoWatcher:Show();
+	end
 	isSteering = steering;
+	if not steering then
+		layoutRefused = false;
+	end
 	UpdateOverride();
 end
 
@@ -135,12 +187,12 @@ local function StartSteering()
 		return;
 	end
 	SetSteering(true);
-	local tankTurning = overrides[TANK_TURN_CVAR] ~= nil;
-	if not overrides[CVAR] and not tankTurning then
+	if not overrides[TURN_WITH_CAMERA_CVAR] and not overrides[TANK_TURN_CVAR] then
 		return;
 	end
+	local leftStick = Setting("leftStick") and overrides[TANK_TURN_CVAR] ~= nil;
 
-	UIErrorsFrame:AddMessage(tankTurning and "Autorun steering on (left stick)" or "Autorun steering on", 0.2, 1, 0.6);
+	UIErrorsFrame:AddMessage(leftStick and "Autorun steering on (left stick)" or "Autorun steering on", 0.2, 1, 0.6);
 	if C_GamePad and C_GamePad.SetVibration then
 		C_GamePad.SetVibration("Low", RUMBLE_INTENSITY);
 		C_Timer.After(RUMBLE_TIME, function() C_GamePad.StopVibration(); end);
@@ -155,12 +207,9 @@ holdWatcher:SetScript("OnUpdate", function(self, elapsed)
 	holdElapsed = holdElapsed + elapsed;
 	if not AnyKeyDown(holdKeys) then
 		self:Hide();
-		Debug(("released after %.2fs - plain autorun"):format(holdElapsed));
 	elseif holdElapsed >= Setting("holdTime") then
 		self:Hide();
-		local moving = IsPlayerMoving();
-		Debug(("held %.2fs, moving=%s"):format(holdElapsed, tostring(moving)));
-		if moving then
+		if IsPlayerMoving() then
 			StartSteering();
 		end
 	end
@@ -172,26 +221,12 @@ local function WatchForHold(keys)
 	holdWatcher:Show();
 end
 
-local function OnAutorunHook(source)
+local function OnAutorunHook()
 	lastHookTime = GetTime();
-	local boundKeys = GetAutorunKeys();
-	local keys = GetKeysDown(boundKeys);
-	local padDown = GetKeysDown(PAD_KEYS);
-	if AutoRunSteerDB and AutoRunSteerDB.debug then
-		-- Raw controller state, to tell "IsKeyDown can't see pad buttons" apart from "nothing held".
-		local rawDown = 0;
-		local state = C_GamePad and C_GamePad.GetDeviceMappedState and C_GamePad.GetDeviceMappedState(C_GamePad.GetActiveDeviceID());
-		for _, down in pairs(state and state.buttons or {}) do
-			if down then
-				rawDown = rawDown + 1;
-			end
-		end
-		Debug(("%s: bound=[%s] boundDown=[%s] padDown=[%s] rawButtonsDown=%d"):format(source, table.concat(boundKeys, ","),
-			table.concat(keys, ","), table.concat(padDown, ","), rawDown));
-	end
+	local keys = GetKeysDown(GetAutorunKeys());
 	-- If the bound-key lookup comes up empty, whatever pad button is held is the one that fired.
 	if #keys == 0 then
-		keys = padDown;
+		keys = GetKeysDown(PAD_KEYS);
 	end
 	if #keys > 0 then
 		WatchForHold(keys);
@@ -199,9 +234,9 @@ local function OnAutorunHook(source)
 end
 
 -- Autorun is started/stopped through these binding functions; post-hooks keep Blizzard's call secure.
-hooksecurefunc("ToggleAutoRun", function() OnAutorunHook("ToggleAutoRun"); end);
-hooksecurefunc("StartAutoRun", function() OnAutorunHook("StartAutoRun"); end);
-hooksecurefunc("StopAutoRun", function() Debug("StopAutoRun"); SetSteering(false); end);
+hooksecurefunc("ToggleAutoRun", OnAutorunHook);
+hooksecurefunc("StartAutoRun", OnAutorunHook);
+hooksecurefunc("StopAutoRun", function() SetSteering(false); end);
 -- Pressing forward or back cancels autorun.
 for _, functionName in ipairs({ "MoveForwardStart", "MoveBackwardStart" }) do
 	if _G[functionName] then
@@ -216,40 +251,8 @@ local function OnStartedMoving()
 	local candidates = GetAutorunKeys();
 	table.insert(candidates, "PADLSTICK");
 	local keys = GetKeysDown(candidates);
-	Debug(("started moving: autorun hook just fired=%s, autorun/L3 held=[%s]"):format(tostring(fromHook), table.concat(keys, ",")));
 	if not fromHook and not holdWatcher:IsShown() and #keys > 0 then
 		WatchForHold(keys);
-	end
-end
-
--- Turning doesn't interrupt a cast, so hold the override for as long as one runs. A cast start
--- turns it on; the cast info going away catches every way a cast ends (empowered spells are
--- channels).
-local CAST_START_EVENTS = { "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_EMPOWER_START" };
-
-local function IsPlayerCasting()
-	return UnitCastingInfo("player") ~= nil or UnitChannelInfo("player") ~= nil;
-end
-
-local castWatcher = CreateFrame("Frame");
-castWatcher:Hide();
-castWatcher:SetScript("OnUpdate", function(self)
-	if not IsPlayerCasting() then
-		self:Hide();
-		isCasting = false;
-		UpdateOverride();
-		Debug("cast ended");
-	end
-end);
-castWatcher:SetScript("OnEvent", function(self)
-	isCasting = true;
-	UpdateOverride();
-	self:Show();
-	Debug(("cast started - turning with camera=%s"):format(tostring(overrides[CVAR] ~= nil)));
-end);
-for _, event in ipairs(CAST_START_EVENTS) do
-	if not C_EventUtils or C_EventUtils.IsEventValid(event) then
-		castWatcher:RegisterUnitEvent(event, "player");
 	end
 end
 
@@ -260,34 +263,51 @@ frame:RegisterEvent("PLAYER_ENTERING_WORLD");
 frame:RegisterEvent("PLAYER_STARTED_MOVING");
 frame:RegisterEvent("PLAYER_STOPPED_MOVING");
 frame:RegisterEvent("PLAYER_LOGOUT");
+frame:RegisterEvent("ADDON_ACTION_FORBIDDEN");
+frame:RegisterEvent("ADDON_ACTION_BLOCKED");
 frame:SetScript("OnEvent", function(self, event, ...)
 	if event == "ADDON_LOADED" then
 		if ... == ADDON_NAME then
 			AutoRunSteerDB = AutoRunSteerDB or { enabled = true };
+			AutoRunSteerDB.castTurn, AutoRunSteerDB.debug = nil, nil; -- (turning while casting and debug output went in 1.5)
 		end
 	elseif event == "PLAYER_LOGIN" then
-		canOverride = CanTempOverride(CVAR);
-		if not canOverride then
-			Print("can't override " .. CVAR .. " on this client, so steering with the camera stick is unavailable.");
-		end
+		canTurnWithCamera = CanTempOverride(TURN_WITH_CAMERA_CVAR);
 		canTankTurn = CanTempOverride(TANK_TURN_CVAR);
-		if not canTankTurn and Setting("leftStick") then
-			Print(TANK_TURN_UNAVAILABLE);
+		canRunAlways = CanTempOverride(RUN_THRESHOLD_CVAR);
+		canSetCameraSpeed = CanTempOverride(CAMERA_SPEED_CVAR);
+		if Layout.UndoLeftover() then
+			Print("put your controller's layout back: the game closed while you were steering.");
+		end
+		canChangeLayout = Layout.CanChange();
+		-- (The camera stick only steers through it when the layout can't be used.)
+		if not canTurnWithCamera and not (canTankTurn and canChangeLayout) then
+			Print("can't override " .. TURN_WITH_CAMERA_CVAR .. " on this client, so steering with the camera stick is unavailable.");
+		end
+		if Setting("leftStick") and not CanSteerWithLeftStick() then
+			Print(LEFT_STICK_UNAVAILABLE);
 		end
 		if ns.RegisterOptions then
 			ns.RegisterOptions();
 		end
 	elseif event == "PLAYER_STARTED_MOVING" then
 		OnStartedMoving();
+	elseif event == "ADDON_ACTION_FORBIDDEN" or event == "ADDON_ACTION_BLOCKED" then
+		local addon, action = ...;
+		if addon == ADDON_NAME then
+			Print(("the game blocked %s%s."):format(tostring(action), event == "ADDON_ACTION_BLOCKED" and " in combat" or ""));
+			-- Only Blizzard's UI may change the controller layout: stop trying.
+			if event == "ADDON_ACTION_FORBIDDEN" and tostring(action):find("Config") then
+				canChangeLayout = false;
+			end
+		end
 	else
 		-- Steering lasts until the character stops; loading screens and logout end it too.
-		if event == "PLAYER_STOPPED_MOVING" and isSteering then
-			Debug("stopped moving - steering off");
-		end
-		if event == "PLAYER_LOGOUT" then
-			isCasting = false;
-		end
 		SetSteering(false);
+		-- (The layout is saved to disk: make sure it's gone before the game closes.)
+		if event == "PLAYER_LOGOUT" then
+			Layout.Set(nil);
+		end
 	end
 end);
 
@@ -295,23 +315,27 @@ end);
 -- page shows it.
 local function SetOption(key, value)
 	AutoRunSteerDB[key] = value;
-	if key == "leftStick" and value and not canTankTurn then
-		Print(TANK_TURN_UNAVAILABLE);
+	if key == "leftStick" and value and not CanSteerWithLeftStick() then
+		Print(LEFT_STICK_UNAVAILABLE);
 	end
 	UpdateOverride();
 	if ns.RefreshOptions then
 		ns.RefreshOptions();
 	end
+	if ns.RefreshIntro then
+		ns.RefreshIntro();
+	end
 end
 
+-- Back to unset, so the defaults apply (and the camera stick keeps the game's turn speed).
 local function ResetOptions()
-	for key, value in pairs(DEFAULTS) do
-		SetOption(key, value);
+	for key in pairs(DEFAULTS) do
+		SetOption(key, nil);
 	end
 end
 
 ns.Setting, ns.SetOption, ns.ResetOptions = Setting, SetOption, ResetOptions;
-ns.CanTankTurn = function() return canTankTurn; end;
+ns.CanSteerWithLeftStick = CanSteerWithLeftStick;
 
 local function SteeringStickName()
 	return SteersWithLeftStick() and "left stick" or "camera stick";
@@ -328,12 +352,22 @@ local function ToggleValue(msg, word, key)
 	end
 end
 
+local function PrintStatus()
+	local cvars = {};
+	for _, cvar in ipairs(TEMP_CVARS) do
+		table.insert(cvars, cvar .. "=" .. tostring(C_CVar.GetCVar(cvar)));
+	end
+	Print(("enabled=%s, holdTime=%.1f, leftStick=%s, turnSpeed=%g, steering=%s, canChangeLayout=%s, layout=%s, %s, "
+		.. "autorun keys=[%s]"):format(tostring(Setting("enabled")), Setting("holdTime"), tostring(Setting("leftStick")),
+		Setting("tankTurnSpeed"), tostring(isSteering), tostring(canChangeLayout), tostring(Layout.Current()),
+		table.concat(cvars, ", "), table.concat(GetAutorunKeys(), ",")));
+end
+
 SLASH_AUTORUNSTEER1 = "/autorunsteer";
 SlashCmdList.AUTORUNSTEER = function(msg)
 	msg = strtrim(msg or ""):lower();
 	local holdArg = msg:match("^hold%s+([%d%.]+)$");
 	local speedArg = msg:match("^turnspeed%s+([%d%.]+)$");
-	local castTurn = ToggleValue(msg, "cast", "castTurn");
 	local leftStick = ToggleValue(msg, "leftstick", "leftStick");
 	local enabled = ToggleValue(msg, "", "enabled");
 	if holdArg then
@@ -351,29 +385,23 @@ SlashCmdList.AUTORUNSTEER = function(msg)
 			return;
 		end
 		SetOption("tankTurnSpeed", speed);
-		Print(("the left stick turns your character at speed %g."):format(speed));
-	elseif castTurn ~= nil then
-		SetOption("castTurn", castTurn);
-		Print(castTurn and "the camera stick turns your character while you cast." or "casting no longer turns your character with the camera stick.");
+		Print(("you turn at speed %g while steering."):format(speed));
 	elseif leftStick ~= nil then
 		SetOption("leftStick", leftStick);
 		-- (Left stick picked but unavailable: SetOption said why.)
 		if SteersWithLeftStick() then
-			Print("left/right on the left stick steers your autorun; the camera stick only moves the camera.");
+			Print("the left stick steers your autorun; the camera stick only moves the camera.");
 		elseif not leftStick then
 			Print("the camera stick steers your autorun.");
 		end
-	elseif msg == "debug" then
-		AutoRunSteerDB.debug = not AutoRunSteerDB.debug;
-		Print("debug output " .. (AutoRunSteerDB.debug and "on" or "off") .. ".");
+	elseif msg == "intro" then
+		if not ns.ShowIntro() then
+			Print("the introduction opens once combat ends.");
+		end
 	elseif enabled ~= nil then
 		SetOption("enabled", enabled);
 		Print(enabled and ("on - hold the autorun button %.1f seconds to steer with the %s."):format(Setting("holdTime"), SteeringStickName()) or "off.");
 	else
-		Print(("enabled=%s, holdTime=%.1f, leftStick=%s, turnSpeed=%g, castTurn=%s, casting=%s, steering=%s, %s=%s, %s=%s, autorun keys=[%s]"):format(
-			tostring(Setting("enabled")), Setting("holdTime"), tostring(Setting("leftStick")), Setting("tankTurnSpeed"),
-			tostring(Setting("castTurn")), tostring(isCasting), tostring(isSteering), CVAR, tostring(C_CVar.GetCVar(CVAR)),
-			TANK_TURN_CVAR, tostring(C_CVar.GetCVar(TANK_TURN_CVAR)),
-			table.concat(GetAutorunKeys(), ",")));
+		PrintStatus();
 	end
 end;

@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: AutoRunSteer
-## Notes: Hold the autorun button to steer the autorun with the camera stick (or the left stick), and turn with the camera stick while casting.
+## Notes: Hold the autorun button to steer the autorun with one stick and look around with the other.
 ## Author: Catmemes
 ## Version: @project-version@
 ## SavedVariables: AutoRunSteerDB
@@ -9,5 +9,7 @@
 ## X-Website: https://github.com/sememtac/AutoRunSteer
 ## X-Curse-Project-ID: 1790600
 
+Layout.lua
 AutoRunSteer.lua
 Options.lua
+Intro.lua

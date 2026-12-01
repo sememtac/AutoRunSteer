@@ -1,5 +1,26 @@
 # AutoRunSteer
 
+## v1.5.0
+
+- Steering mode works the same with either stick now. The steering stick's left/right turns your
+  character and its up/down aims the camera, and the other stick swings the camera around, so you can
+  look around while you run. With the camera stick steering (the default), the left stick no longer
+  strafes. With the left stick steering, its up/down starts aiming once you've let go of the stick
+  after clicking it, so starting to steer never tilts the camera.
+- Steering mode now only ends when you press autorun again (or stop another way, such as a movement
+  key). Pulling a stick back no longer ends it by accident, and turning never slows you to a walk.
+- The turn speed setting now applies to both sticks.
+- New: a short introduction the first time you log in, showing which stick does what and letting you
+  pick the steering stick. Options → AddOns → AutoRunSteer (or `/autorunsteer intro`) shows it again.
+- Options: the steering stick is now a dropdown (Right stick or Left stick), and hold time and turn
+  speed are sliders. Drag them for tenths, or press their < > arrows (with a controller, the D-pad goes
+  to an arrow and A steps: 0.1 seconds, or half a turn speed).
+- Removed: turning with the camera stick while casting, and `/autorunsteer cast`. AutoRunSteer is
+  about autorun only now.
+- If the game closes while you steer, the controller layout the addon uses is removed at your next
+  login.
+- Removed: `/autorunsteer debug` (`/autorunsteer status` shows what's needed for a bug report).
+
 ## v1.4.0
 
 - New, off by default: steer the autorun with the left stick instead of the camera stick, for

@@ -13,10 +13,10 @@ In use:
 
 - Steer your autorun with the gamepad camera stick in WoW Forever: tap autorun to run, hold it to steer with the right stick.
 
-With the left stick option (all under 120 characters):
+For 1.5 (all under 120 characters):
 
-- Steer your autorun with a gamepad stick in WoW Forever: hold autorun to steer with the camera stick or the left stick.
-- Hold autorun to steer it with the camera stick, or one-handed with the left stick, in WoW Forever's gamepad mode.
+- Steer your autorun with a controller in WoW Forever: hold autorun to steer with one stick, look around with the other.
+- Hold autorun to steer with the right or left stick and look around with the other, in WoW Forever's gamepad mode.
 
 ## Categories
 
@@ -34,4 +34,5 @@ MIT.
 ## Images
 
 - Icon: `Icon.tga` (128x128, in-game), made from the user's "Armored boot with golden arrow" art.
-- Screenshots: `media/listing/01-options-page.png` (the options page, 984x718, 0.4 MB)
+- Screenshots: `media/listing/02-introduction.png` (the introduction, 1132x661, 0.7 MB; the description's top image),
+  `media/listing/01-options-page.png` (the options page, 1053x547, 0.4 MB)

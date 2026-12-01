@@ -3,18 +3,24 @@
 -- controls: the panel keeps a list control's data as the addon wrote it and redraws it as the
 -- addon (tainted) right before saving key bindings, which only Blizzard's UI may do. The panel
 -- calls a canvas page's refresh and defaults isolated, and this page has no OnShow (the panel
--- shows it directly). Only checkboxes and buttons: no menus, which taint the controller UI's focus.
+-- shows it directly).
 local ADDON_NAME, ns = ...;
 
--- The values each stepper goes through, the ends being the ones the commands accept. The turn
--- speed's scale isn't documented, so its steps spread wide.
-local HOLD_TIMES = {};
-for tenths = 2, 20 do
-	HOLD_TIMES[#HOLD_TIMES + 1] = tenths / 10; -- (divided: exactly the number "hold 0.6" saves)
-end
-local TURN_SPEEDS = { 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, 7, 10, 15, 20 };
+-- The sliders' ends are the ones the commands accept. Dragging moves in tenths; the < > arrows (the
+-- controller's way: the D-pad goes to an arrow, A steps) move by the arrow step, to the next
+-- multiple of it.
+local HOLD_TIME = { min = 0.2, max = 2, arrow = 0.1 };
+local TURN_SPEED = { min = 0.1, max = 20, arrow = 0.5 };
+-- The steering stick choices: the leftStick setting's values.
+local STICKS = { { false, "Right stick" }, { true, "Left stick" } };
 
 local panel;
+local refreshing = false; -- the page is showing the settings: slider moves aren't changes
+
+-- In whole tenths (divided: exactly the number "hold 0.6" saves).
+local function Tenths(value)
+	return math.floor(value * 10 + 0.5) / 10;
+end
 
 local function Refresh()
 	if not panel then
@@ -23,10 +29,13 @@ local function Refresh()
 	for key, check in pairs(panel.Checks) do
 		check:SetChecked(ns.Setting(key));
 	end
-	for key, stepper in pairs(panel.Steppers) do
-		stepper.Value:SetText(stepper.format(ns.Setting(key)));
+	refreshing = true;
+	for key, slider in pairs(panel.Sliders) do
+		slider:SetValue(ns.Setting(key));
 	end
-	panel.LeftStickNote:SetText(ns.CanTankTurn() and "" or "Not available on this client: the camera stick steers.");
+	refreshing = false;
+	panel.StickDropdown:GenerateMenu(); -- shows the stick in use (after Defaults, say)
+	panel.StickNote:SetText(ns.CanSteerWithLeftStick() and "" or "The left stick isn't available on this client.");
 end
 
 -- Blizzard's controller navigation lists a window's buttons when the window opens, and again only
@@ -39,6 +48,25 @@ end
 -- wraps for outside callers, and it refuses in combat, so that waits for combat to end.
 local GAP = 0.2; -- seconds without an update that count as the page having been hidden
 
+-- The D-pad goes down the page's rows in order and back up, into each row's first control. Left
+-- to itself it goes to the nearest control below, which skips rows whose controls sit further right
+-- (the checkbox went straight to Show Introduction). Set through Blizzard's setter for this (its
+-- values are set by secure code), out of combat, once. Down from the last row stays the panel's.
+local function LinkRows(frame)
+	if frame.rowsLinked or not (SmartNavigation_AddJumpNavigationOverride and SMART_NAV_INPUT_DIRECTION) then
+		return;
+	end
+	local rows, linked = frame.NavRows, true;
+	for i, row in ipairs(rows) do
+		for _, control in ipairs(row) do
+			for direction, next in pairs({ DOWN = rows[i + 1], UP = rows[i - 1] }) do
+				linked = pcall(SmartNavigation_AddJumpNavigationOverride, control, SMART_NAV_INPUT_DIRECTION[direction], next[1]) and linked;
+			end
+		end
+	end
+	frame.rowsLinked = linked;
+end
+
 local function WatchNavigation(frame)
 	frame:SetScript("OnUpdate", function(self)
 		local now = GetTime();
@@ -48,6 +76,7 @@ local function WatchNavigation(frame)
 		self.lastUpdate = now;
 		if self.needsScan and not InCombatLockdown() then
 			self.needsScan = false;
+			LinkRows(self);
 			if SmartNavigation and SmartNavigation.RefreshButtonGroups then
 				pcall(SmartNavigation.RefreshButtonGroups, SmartNavigation);
 			end
@@ -55,24 +84,48 @@ local function WatchNavigation(frame)
 	end);
 end
 
--- The next step up (delta 1) or down (-1) from a value, which a command may have set between two
--- steps; the end step past either end.
-local function NextStep(steps, value, delta)
-	local first, last = 1, #steps;
-	if delta < 0 then
-		first, last = last, first;
+-- The next multiple of `step` up (delta 1) or down (-1) from a value, kept within min and max.
+local function NextMultiple(value, step, delta, min, max)
+	local next;
+	if delta > 0 then
+		next = (math.floor(value / step + 1e-6) + 1) * step;
+	else
+		next = (math.ceil(value / step - 1e-6) - 1) * step;
 	end
-	for i = first, last, delta do
-		if (steps[i] - value) * delta > 1e-6 then
-			return steps[i];
+	return math.max(min, math.min(max, next));
+end
+
+-- The steering stick control (the introduction has one too): Blizzard's dropdown with < > steppers,
+-- as in Options. Its menu never opens: a menu opened by an addon taints the controller UI's focus
+-- (FrameControlsManager's MenuProxy), so a click or A picks the other stick and < > step to it.
+function ns.CreateStickDropdown(parent)
+	local control = CreateFrame("Frame", nil, parent, "SettingsDropdownWithButtonsTemplate");
+	control.Dropdown:SetWidth(150);
+	control.Dropdown:SetupMenu(function(_, rootDescription)
+		for _, stick in ipairs(STICKS) do
+			rootDescription:CreateRadio(stick[2], function()
+				return ns.Setting("leftStick") == stick[1];
+			end, function()
+				ns.SetOption("leftStick", stick[1]);
+			end);
 		end
+	end);
+	local function OtherStick()
+		ns.SetOption("leftStick", not ns.Setting("leftStick"));
 	end
-	return steps[last];
+	function control.Dropdown:OpenMenu() -- (the click's way in: SetMenuOpen)
+		OtherStick();
+	end
+	function control:OnSmartNavClick()
+		OtherStick();
+		return true;
+	end
+	return control;
 end
 
 local function Create()
 	local frame = CreateFrame("Frame");
-	frame.Checks, frame.Steppers = {}, {};
+	frame.Checks, frame.Sliders = {}, {};
 	local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge");
 	title:SetPoint("TOPLEFT", 16, -16);
 	title:SetText(ADDON_NAME);
@@ -115,43 +168,59 @@ local function Create()
 		Describe(check, tooltip);
 		Text(text, "GameFontHighlight", x + 34, top - 6);
 		frame.Checks[key] = check;
+		return check;
 	end
-	local function Stepper(key, text, tooltip, steps, format)
-		local top = Row();
-		Text(text, "GameFontHighlight", x + 4, top - 6);
-		local stepper = { format = format };
-		for i, delta in ipairs({ -1, 1 }) do
-			local button = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate");
-			button:SetSize(32, 26);
-			button:SetPoint("TOPLEFT", x + 180 + (i - 1) * 110, top);
-			button:SetText(delta < 0 and "-" or "+");
+	-- Blizzard's slider with < > arrows, as in Options.
+	local function Slider(key, text, tooltip, range, format)
+		local top = Row(36);
+		Text(text, "GameFontHighlight", x + 4, top - 10);
+		local slider = CreateFrame("Frame", nil, frame, "MinimalSliderWithSteppersTemplate");
+		slider:SetWidth(220);
+		slider:SetPoint("TOPLEFT", x + 160, top);
+		slider:Init(ns.Setting(key), range.min, range.max, Tenths((range.max - range.min) * 10),
+			{ [MinimalSliderWithSteppersMixin.Label.Right] = format });
+		slider:RegisterCallback(MinimalSliderWithSteppersMixin.Event.OnValueChanged, function(_, value)
+			value = Tenths(value);
+			if not refreshing and value ~= ns.Setting(key) then
+				ns.SetOption(key, value);
+			end
+		end, slider);
+		for button, delta in pairs({ [slider.Back] = -1, [slider.Forward] = 1 }) do
 			button:SetScript("OnClick", function()
-				ns.SetOption(key, NextStep(steps, ns.Setting(key), delta));
+				slider:SetValue(NextMultiple(slider.Slider:GetValue(), range.arrow, delta, range.min, range.max));
 			end);
-			Describe(button, tooltip);
-			stepper[delta < 0 and "Minus" or "Plus"] = button;
 		end
-		stepper.Value = Text("", "GameFontHighlight", x + 222, top - 6);
-		frame.Steppers[key] = stepper;
+		Describe(slider.Slider, tooltip);
+		frame.Sliders[key] = slider;
+		return slider;
 	end
 
 	Header("Steering");
-	Check("enabled", "Steer the autorun",
+	local enable = Check("enabled", "Enable",
 		"Holding the autorun button turns steering on; a quick tap is a plain autorun (/autorunsteer on|off).");
-	Stepper("holdTime", "Hold time", "How long to hold the autorun button before steering turns on.",
-		HOLD_TIMES, function(seconds) return ("%.1f s"):format(seconds); end);
-	Check("leftStick", "Steer with the left stick",
-		"Left/right on the left stick turns your character instead of strafing, and the camera stick only "
-		.. "moves the camera. Off: the camera stick steers. Forward or back on the left stick can still end the "
-		.. "autorun. With autorun on the left stick click, a click while steering turns it off.");
-	frame.LeftStickNote = Text("", "GameFontDisableSmall", x + 34, Row(20) + 6);
-	Stepper("tankTurnSpeed", "Left stick turn speed",
-		"How fast the left stick turns your character while steering. The game doesn't say what the numbers "
-		.. "mean; try a few (/autorunsteer turnspeed <0.1-20>).",
-		TURN_SPEEDS, function(speed) return ("%g"):format(speed); end);
-	Header("Casting");
-	Check("castTurn", "Turn with the camera stick while casting",
-		"During a cast or channel the camera stick turns your character; turning doesn't interrupt a cast.");
+	local hold = Slider("holdTime", "Hold time", "How long to hold the autorun button before steering turns on (/autorunsteer hold).",
+		HOLD_TIME, function(seconds) return ("%.1f s"):format(seconds); end);
+	local stickY = Row(36);
+	Text("Steering stick", "GameFontHighlight", x + 4, stickY - 6);
+	local stickControl = ns.CreateStickDropdown(frame);
+	stickControl:SetPoint("TOPLEFT", x + 172, stickY + 6);
+	Describe(stickControl.Dropdown, "Which stick steers; the other one looks around. Either way, up/down on the steering "
+		.. "stick aims the camera, no stick moves you, and you press autorun again to stop (/autorunsteer leftstick).");
+	frame.StickDropdown = stickControl.Dropdown;
+	frame.StickNote = Text("", "GameFontDisableSmall", x + 380, stickY - 8);
+	local speed = Slider("tankTurnSpeed", "Turn speed", "How fast you turn while steering, with either stick (/autorunsteer turnspeed).",
+		TURN_SPEED, function(speed) return ("%.1f"):format(speed); end);
+	local introY = Row(40) - 6;
+	local intro = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate");
+	intro:SetSize(200, 26);
+	intro:SetPoint("TOPLEFT", x + 4, introY);
+	intro:SetText("Show Introduction");
+	intro:SetScript("OnClick", function()
+		ns.ShowIntro();
+	end);
+	Describe(intro, "What AutoRunSteer does, which stick does what, and the steering stick to pick (/autorunsteer intro).");
+	frame.IntroButton = intro;
+	frame.NavRows = { { enable }, { hold.Back, hold.Forward }, { stickControl }, { speed.Back, speed.Forward }, { intro } };
 
 	WatchNavigation(frame);
 
