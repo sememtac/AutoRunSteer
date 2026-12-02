@@ -9,15 +9,17 @@ Autorun Steer (project 1790600, https://www.curseforge.com/wow/addons/autorun-st
 
 ## Summary
 
-In use:
+In use (since 1.6, 2026-12-02):
 
-- Steer your autorun with the gamepad camera stick in WoW Forever: tap autorun to run, hold it to steer with the right stick.
+- Hold autorun to steer it with the camera stick, or one-handed with the left stick, in WoW Forever's gamepad mode.
 
-For 1.6 (all under 120 characters):
+Other 1.6 options (all under 120 characters):
 
 - Steer your autorun with a controller in WoW Forever: hold autorun and steer with the camera stick, or one-handed.
-- Hold autorun to steer it with the camera stick, or one-handed with the left stick, in WoW Forever's gamepad mode.
 - Steer your autorun with a controller in WoW Forever, your way: either stick, two control schemes.
+
+Before 1.6: "Steer your autorun with the gamepad camera stick in WoW Forever: tap autorun to run, hold it to steer
+with the right stick."
 
 ## Categories
 
