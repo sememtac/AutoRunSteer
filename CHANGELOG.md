@@ -1,5 +1,29 @@
 # AutoRunSteer
 
+## v1.6.0
+
+- New: a control scheme option, in the introduction and in Options → AddOns → AutoRunSteer
+  (`/autorunsteer scheme 1` or `2`).
+  - Default (as in 1.4, now the default): your controls stay the game's, so pressing the left stick
+    forward or back, or clicking it, disengages autorun. Steering with the camera stick, your
+    character turns with the camera and the left stick strafes. Steering with the left stick, left/right on it turns you and
+    the camera stick looks around without turning you, in combat too.
+  - Alternative (as in 1.5): only autorun again (pressing the left stick down) disengages autorun.
+    The steering stick turns you and aims the camera, and the other stick orbits the camera. If you
+    liked 1.5's steering, pick this.
+- Fixed: while you steered, the radial menu and flyouts got the wrong stick, so the right stick
+  turned you instead of picking. Now the right stick picks in them. With the Alternative scheme, the
+  camera holds still meanwhile (the game lets nothing else move it): steering with the left stick,
+  you steer on; steering with the camera stick, the run goes straight.
+- New: Display System Text (off by default), in Options → AddOns → AutoRunSteer or
+  `/autorunsteer systemtext 0` or `1`. AutoRunSteer's own chat messages (combat, the controller
+  layout, what your client can't do) now only show with it on; chat commands always answer. The combat message is
+  shorter: "In combat, reverting to default controller layout."
+- Options: the page lists every chat command and what it does.
+- Chat commands: `/autorunsteer stick 1` (right) or `2` (left) picks the steering stick (1.4's
+  `leftstick on` / `off` still works).
+- The introduction shows once more at your next login, to show the control scheme option.
+
 ## v1.5.1
 
 - Fixed: "the game blocked UNKNOWN() in combat" filling the chat. The game doesn't let addons change

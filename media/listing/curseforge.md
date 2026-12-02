@@ -13,10 +13,11 @@ In use:
 
 - Steer your autorun with the gamepad camera stick in WoW Forever: tap autorun to run, hold it to steer with the right stick.
 
-For 1.5 (all under 120 characters):
+For 1.6 (all under 120 characters):
 
-- Steer your autorun with a controller in WoW Forever: hold autorun to steer with one stick, look around with the other.
-- Hold autorun to steer with the right or left stick and look around with the other, in WoW Forever's gamepad mode.
+- Steer your autorun with a controller in WoW Forever: hold autorun and steer with the camera stick, or one-handed.
+- Hold autorun to steer it with the camera stick, or one-handed with the left stick, in WoW Forever's gamepad mode.
+- Steer your autorun with a controller in WoW Forever, your way: either stick, two control schemes.
 
 ## Categories
 

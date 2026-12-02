@@ -1,32 +1,41 @@
 <p><img src="https://raw.githubusercontent.com/sememtac/AutoRunSteer/main/media/listing/02-introduction.png" alt="AutoRunSteer's introduction" width="1132" height="661" /></p>
 
-<p><strong>AutoRunSteer lets you steer your autorun with a controller in World of Warcraft: Forever's gamepad mode: one stick steers, the other looks around.</strong> Normally the gamepad camera only turns your character while you're pushing the left stick, so during autorun the right stick just swings the camera around and you have to cancel the run to change direction. AutoRunSteer fixes that with one simple gesture.</p>
+<p><strong>AutoRunSteer lets you steer your autorun with a controller in World of Warcraft: Forever's gamepad mode, with the camera stick or one-handed with the left stick.</strong> Normally the gamepad camera only turns your character while you're pushing the left stick, so during autorun the right stick just swings the camera around and you have to cancel the run to change direction. AutoRunSteer fixes that with one simple gesture.</p>
 
 <h3>What it does</h3>
 <ul>
 <li><strong>Tap</strong> the autorun button for a normal autorun.</li>
 <li><strong>Tap and hold</strong> it for about half a second: autorun starts in steering mode. You'll feel a short rumble and see "Autorun steering on".</li>
-<li>In steering mode, left/right on the steering stick turns your character and up/down aims the camera, and left/right on the other stick swings the camera around, so you can look around while you run. Neither stick moves you, and turning never slows you to a walk.</li>
-<li>Press autorun again to leave steering mode. Pushing a stick can't end it by accident.</li>
+<li>In steering mode your character turns with the camera stick, so you steer the run where you look. The left stick works as usual: it strafes, and pulling it back stops the run.</li>
+<li>Your controls stay the game's: the radial menu, flyouts and everything else work as usual while you steer, in combat too.</li>
 </ul>
 
-<h3>Pick your steering stick</h3>
-<p>The right (camera) stick steers by default. Pick <strong>Left stick</strong> to steer with one hand: with autorun on the left stick click, it all works with the left hand. The first time you log in, a short introduction explains it and lets you choose.</p>
+<h3>Steer with one hand</h3>
+<p>Pick <strong>Left stick</strong> as the steering stick and left/right on the left stick turns your character, never slowing you to a walk, while the camera stick looks around without turning you. Pushing or pulling the left stick still stops the run. With autorun on the left stick click, it all works with the left hand.</p>
+
+<h3>Pick your control scheme</h3>
+<ul>
+<li><strong>Default</strong> (as in 1.4): your controls stay the game's, so pressing the left stick forward or back, or clicking it, disengages autorun.</li>
+<li><strong>Alternative</strong> (as in 1.5): only autorun again (pressing the left stick down) disengages autorun. The steering stick turns you and aims the camera, and the other stick orbits the camera. While the radial menu or a flyout is up, the right stick picks in it and nothing ends the run; in combat you steer the Default way.</li>
+</ul>
+<p>The first time you log in, a short introduction explains it all and lets you pick the steering stick and the control scheme.</p>
 
 <h3>Options</h3>
 <p><img src="https://raw.githubusercontent.com/sememtac/AutoRunSteer/main/media/listing/01-options-page.png" alt="AutoRunSteer's options page" width="1053" height="547" /></p>
-<p>Everything is in Options → AddOns → AutoRunSteer, and works with the controller's D-pad: Enable, hold time, steering stick, turn speed, and a button to show the introduction again. Chat commands:</p>
+<p>Everything is in Options → AddOns → AutoRunSteer, and works with the controller's D-pad: Enable, hold time, steering stick, control scheme, turn speed, Display System Text (AutoRunSteer's own chat messages, off by default), and a button to show the introduction again. Chat commands:</p>
 <ul>
 <li><code>/autorunsteer</code> turns the addon on or off.</li>
 <li><code>/autorunsteer hold 0.8</code> changes the hold time (0.2–2 seconds).</li>
-<li><code>/autorunsteer leftstick</code> switches steering to the left stick and back.</li>
+<li><code>/autorunsteer stick 1</code> or <code>2</code> picks the steering stick: 1 = right, 2 = left.</li>
+<li><code>/autorunsteer scheme 1</code> or <code>2</code> picks the control scheme: 1 = Default, 2 = Alternative.</li>
+<li><code>/autorunsteer systemtext 0</code> or <code>1</code> turns AutoRunSteer's own chat messages off or on.</li>
 <li><code>/autorunsteer turnspeed 2</code> sets how fast you turn (0.1–20, default 1).</li>
 <li><code>/autorunsteer intro</code> shows the introduction, and <code>/autorunsteer status</code> shows the current state.</li>
 </ul>
 
 <h3>Good to know</h3>
 <ul>
-<li>It never changes your saved settings. While you steer it temporarily uses the game's tank-turn setting and a controller layout for the sticks, and everything goes back the moment steering ends. If the game closes while you steer, the addon puts your controller layout back at your next login.</li>
+<li>It never changes your saved settings. While you steer it temporarily changes a few of the game's gamepad settings (Turn Player with Camera, tank turning, turn speed), and the Alternative scheme also the controller layout, and they go back the moment steering ends. If the game closes while you steer, the addon puts your controller layout back at your next login.</li>
 <li>Since 1.5, the camera stick no longer turns you while you cast: AutoRunSteer is about autorun only.</li>
 </ul>
 

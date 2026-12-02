@@ -1,17 +1,27 @@
 -- Intro: a window that says what the addon does and which stick does what, and lets the player
--- pick the steering stick (the dropdown from Options). It shows once, a few seconds after logging in (until it's closed by hand:
--- Done, the X or B), and again from Options or /autorunsteer intro. With a controller it joins
+-- pick the steering stick and the control scheme (the dropdowns from Options). It shows once, a few
+-- seconds after logging in (until it's closed by hand: Done, the X or B), once more when it gains
+-- something new, and again from Options or /autorunsteer intro. With a controller it joins
 -- Blizzard's controller UI as a popup, only through the functions Blizzard wraps for outside
 -- callers (HandlePopupShown / HandlePopupHide, RefreshButtonGroups, SetTargetButtonForFrame), only
 -- out of combat: it closes when combat starts and comes back after it.
 local ADDON_NAME, ns = ...;
 
 local SHOW_DELAY = 3; -- seconds after logging in
+-- The introduction's revision: one seen before it shows again at the next login. (2: the control
+-- scheme, in 1.6; 1.5 saved its introduction as seen with true.)
+local REVISION = 2;
 
 local window;
 local registered = false; -- Blizzard's focus manager has the window
 local pending = false; -- to show once combat ends
 local closingForCombat = false;
+
+-- Whether this revision of the introduction has been closed by hand.
+local function Seen()
+	local seen = AutoRunSteerDB.introSeen;
+	return (seen == true and 1 or tonumber(seen) or 0) >= REVISION;
+end
 
 local function UsesGamepadUI()
 	return C_InputInterfaceStyle ~= nil and C_InputInterfaceStyle.GetCurrentStyle() == Enum.InputDeviceInterfaceType.Gamepad;
@@ -47,15 +57,19 @@ local function PointAt(button)
 	end
 end
 
--- Down from the steering stick dropdown to Done and back up: left to itself the D-pad goes
--- elsewhere. Set through Blizzard's setter for this (its values are set by secure code), out of
--- combat, once.
+-- Down the dropdowns to Done and back up: left to itself the D-pad goes elsewhere. Set through
+-- Blizzard's setter for this (its values are set by secure code), out of combat, once.
 local function LinkRows()
 	if window.rowsLinked or not (SmartNavigation_AddJumpNavigationOverride and SMART_NAV_INPUT_DIRECTION) then
 		return;
 	end
-	window.rowsLinked = pcall(SmartNavigation_AddJumpNavigationOverride, window.StickControl, SMART_NAV_INPUT_DIRECTION.DOWN, window.Done)
-		and pcall(SmartNavigation_AddJumpNavigationOverride, window.Done, SMART_NAV_INPUT_DIRECTION.UP, window.StickControl);
+	local rows, linked = { window.StickControl, window.SchemeControl, window.Done }, true;
+	for i, control in ipairs(rows) do
+		for direction, next in pairs({ DOWN = rows[i + 1], UP = rows[i - 1] }) do
+			linked = pcall(SmartNavigation_AddJumpNavigationOverride, control, SMART_NAV_INPUT_DIRECTION[direction], next) and linked;
+		end
+	end
+	window.rowsLinked = linked;
 end
 
 local function Register()
@@ -87,18 +101,20 @@ local function Refresh()
 	if not window then
 		return;
 	end
-	local available = ns.CanSteerWithLeftStick();
 	window.Hold:SetText(("Tap and keep holding it (%.1f seconds): steering mode, with a short rumble."):format(ns.Setting("holdTime")));
-	window.Sticks:SetText((ns.Setting("leftStick") and available) and "Steer with left stick. Orbit camera with right stick."
-		or "Steer with right stick. Orbit camera with left stick.");
+	window.Sticks:SetText(ns.SteersWithLeftStick() and "Steer with left stick. Orbit camera with right stick."
+		or ns.SteersWithAlternative() and "Steer with right stick. Orbit camera with left stick."
+		or "Steer with right stick: you turn with the camera.");
 	window.StickDropdown:GenerateMenu();
-	window.LeftNote:SetText(available and "" or "The left stick isn't available on this client.");
+	window.SchemeDropdown:GenerateMenu();
+	window.LeftNote:SetText(ns.CanSteerWithLeftStick() and "" or "The left stick isn't available on this client.");
+	ns.ShowSchemeLines(window.DefaultLine, window.AlternativeLine);
 end
 
 local function Create()
 	local frame = CreateFrame("Frame", "AutoRunSteerIntro", UIParent, "DefaultPanelTemplate");
 	frame:Hide();
-	frame:SetSize(560, 310);
+	frame:SetSize(560, 350);
 	frame:SetPoint("CENTER", 0, 60);
 	frame:SetFrameStrata("DIALOG");
 	frame:SetToplevel(true);
@@ -118,19 +134,28 @@ local function Create()
 	Line("Steer your autorun with a controller.", "GameFontNormalLarge", 30);
 	Line("Tap the autorun button: a normal autorun.");
 	frame.Hold = Line("", nil, 30);
-	frame.Sticks = Line("", "GameFontNormal", 22); -- which stick does what: changes with the dropdown
-	Line("Press autorun again to exit steering mode.", nil, 34);
+	frame.Sticks = Line("", "GameFontNormal", 34); -- which stick does what: follows the dropdowns
 
-	local label = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight");
-	label:SetPoint("TOPLEFT", 24, y - 6);
-	label:SetText("Steering stick");
-	local control = ns.CreateStickDropdown(frame);
-	control:SetPoint("TOPLEFT", 150, y + 6);
-	frame.StickControl, frame.StickDropdown = control, control.Dropdown;
-	frame.LeftNote = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall");
-	frame.LeftNote:SetPoint("TOPLEFT", 150, y - 26);
-	y = y - 48;
-	Line("You can change this in Options > AddOns > AutoRunSteer.", "GameFontDisableSmall");
+	-- A dropdown from Options on its own row, with its label.
+	local function Choice(text, control)
+		local label = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight");
+		label:SetPoint("TOPLEFT", 24, y - 6);
+		label:SetText(text);
+		control:SetPoint("TOPLEFT", 150, y + 6);
+		y = y - 36;
+		return control, control.Dropdown;
+	end
+	frame.StickControl, frame.StickDropdown = Choice("Steering stick", ns.CreateStickDropdown(frame));
+	frame.LeftNote = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall"); -- (beside the dropdown)
+	frame.LeftNote:SetPoint("TOPLEFT", 360, y + 34);
+	frame.LeftNote:SetWidth(176);
+	frame.LeftNote:SetJustifyH("LEFT");
+	frame.SchemeControl, frame.SchemeDropdown = Choice("Control scheme", ns.CreateSchemeDropdown(frame));
+	y = y + 4;
+	-- What each scheme does, the one in use bright.
+	frame.DefaultLine = Line("", "GameFontHighlightSmall", 16);
+	frame.AlternativeLine = Line("", "GameFontDisableSmall", 26);
+	Line("You can change these in Options > AddOns > AutoRunSteer.", "GameFontDisableSmall");
 
 	local done = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate");
 	done:SetSize(120, 26);
@@ -154,7 +179,7 @@ local function Create()
 	frame:SetScript("OnHide", function()
 		Unregister();
 		if not closingForCombat and UIParent:IsShown() then
-			AutoRunSteerDB.introSeen = true;
+			AutoRunSteerDB.introSeen = REVISION;
 		end
 	end);
 	return frame;
@@ -177,9 +202,9 @@ events:RegisterEvent("PLAYER_REGEN_DISABLED");
 events:RegisterEvent("PLAYER_REGEN_ENABLED");
 events:SetScript("OnEvent", function(self, event, isInitialLogin)
 	if event == "PLAYER_ENTERING_WORLD" then
-		if isInitialLogin and not AutoRunSteerDB.introSeen then
+		if isInitialLogin and not Seen() then
 			C_Timer.After(SHOW_DELAY, function()
-				if not AutoRunSteerDB.introSeen and not (window and window:IsShown()) then
+				if not Seen() and not (window and window:IsShown()) then
 					ShowIntro();
 				end
 			end);

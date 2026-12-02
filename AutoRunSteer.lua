@@ -1,19 +1,26 @@
 -- AutoRunSteer
 -- The gamepad "Turn Player with Camera" setting doesn't treat autorun as moving, so the camera
 -- stick can't steer an autorun. Keep holding the autorun button for a moment after starting
--- autorun to steer until the autorun ends; a quick tap is a plain autorun. While steering, the
--- steering stick (the camera stick, or the left stick if picked) turns the character like a tank
--- (the game's tank-turn setting) and aims the camera up and down, and the other stick swings the
--- camera around: the controller layout (Layout.lua) puts the sticks that way. Neither stick moves
--- you, so only autorun again ends the run. If the game won't take the layout, the camera stick
--- steers through "Turn Player with Camera" (held at "always") and the left stick tank-turns, as in
--- 1.4. The temp values and the layout never touch the saved settings.
+-- autorun to steer until the autorun ends; a quick tap is a plain autorun. Two control schemes:
+-- - Default: the controller layout stays the game's. The camera stick steers through "Turn Player
+--   with Camera" (held at "always"); or, if picked, the left stick turns the character like a tank
+--   (the game's tank-turn setting) and the camera stick only moves the camera. The left stick still
+--   moves you, so pushing it forward or back ends the run.
+-- - Alternative: the controller layout (Layout.lua) puts the sticks for steering: the steering
+--   stick tank-turns and aims the camera up and down, the other stick swings the camera around, and
+--   neither moves you, so only autorun again ends the run. While one of Blizzard's menus reads the
+--   camera stick (the radial menu, say), the layout leaves that stick to it. In combat (which
+--   refuses layout changes) the layout is out and you steer the default way.
+-- The temp values and the layout never touch the saved settings.
 
 local ADDON_NAME, ns = ...;
 local Layout = ns.Layout;
 
 local TURN_WITH_CAMERA_CVAR = "GamePadTurnWithCamera";
 local ALWAYS_TURN_WITH_CAMERA = "2";
+-- "When moving", which autorun isn't: while tank turning, the camera stick only moves the camera, in
+-- combat too (the game's default turns you in combat and while casting).
+local TURN_WITH_CAMERA_WHEN_MOVING = "0";
 -- "If non-zero, character turns like a tank from GamePad movement." Its scale isn't documented.
 local TANK_TURN_CVAR = "GamePadTankTurnSpeed";
 local MIN_TANK_TURN_SPEED, MAX_TANK_TURN_SPEED = 0.1, 20;
@@ -21,17 +28,21 @@ local MIN_TANK_TURN_SPEED, MAX_TANK_TURN_SPEED = 0.1, 20;
 -- slows the run.
 local RUN_THRESHOLD_CVAR = "GamePadRunThreshold";
 local ALWAYS_RUN = "0";
--- Without the steering layout the camera stick steers through the camera, at the game's camera
--- turn speed: then that is set to the turn speed, kept within the range the game's own option
--- allows. Until a turn speed is picked, it stays the game's.
+-- The camera stick steering through the camera turns at the game's camera turn speed: then that is
+-- set to the turn speed, kept within the range the game's own option allows. Until a turn speed is
+-- picked, it stays the game's.
 local CAMERA_SPEED_CVAR = "GamePadCameraYawSpeed";
 local MIN_CAMERA_SPEED, MAX_CAMERA_SPEED = 0.5, 5;
 local TEMP_CVARS = { TURN_WITH_CAMERA_CVAR, TANK_TURN_CVAR, RUN_THRESHOLD_CVAR, CAMERA_SPEED_CVAR };
 local LEFT_STICK_UNAVAILABLE = "can't override " .. TANK_TURN_CVAR
 	.. " on this client, so the left stick can't steer; the camera stick steers instead.";
+local ALTERNATIVE_UNAVAILABLE = "can't change the controller layout on this client, so the alternative control scheme "
+	.. "steers the default way.";
+local DEFAULT_SCHEME, ALTERNATIVE_SCHEME = "default", "alternative";
 local MIN_HOLD_TIME, MAX_HOLD_TIME = 0.2, 2;
 -- The saved settings and their values when unset.
-local DEFAULTS = { enabled = true, holdTime = 0.5, leftStick = false, tankTurnSpeed = 1 };
+local DEFAULTS = { enabled = true, holdTime = 0.5, leftStick = false, tankTurnSpeed = 1, scheme = DEFAULT_SCHEME,
+	systemText = false };
 local RUMBLE_INTENSITY, RUMBLE_TIME = 0.5, 0.15;
 -- A press that started moving this soon after an autorun hook belongs to that hook.
 local HOOK_TO_MOVE_WINDOW = 0.3;
@@ -48,9 +59,14 @@ local overrides = {}; -- CVar name -> the temp value set on it
 -- What this client lets the addon change (found at login).
 local canTurnWithCamera, canTankTurn, canRunAlways, canSetCameraSpeed, canChangeLayout = false, false, false, false, false;
 local layoutRefused = false; -- the game refused this steer's layout
-local stickLetGo = false; -- the steering stick has been at rest since this steer began
+local stickLetGo = false; -- the left stick has been at rest since this steer began
+-- Which of the alternative layout's sticks Blizzard's UI is reading: the camera stick (the radial
+-- menu, a flyout, a panel scrolling with the right stick: the layout leaves it to them) and the
+-- movement stick (the layout is out then).
+local uiCamera, uiMovement = false, false;
 -- The game refuses controller layout changes in combat: combat starting takes the steering layout
--- out (just before its lockdown), so a run in combat steers as in 1.4; combat ending puts it back.
+-- out (just before its lockdown), so a run in combat steers the default way; combat ending puts it
+-- back.
 local inCombat = false;
 local combatNoted, blockedNoted = false, false; -- (said once a session)
 
@@ -78,6 +94,16 @@ local function Setting(key)
 	return value;
 end
 
+-- A message of the addon's own, not an answer to a chat command: only with "Display System Text"
+-- on. True if it showed.
+local function SystemText(text)
+	if Setting("systemText") then
+		Print(text);
+		return true;
+	end
+	return false;
+end
+
 -- The left stick steers by tank turning, so it needs the tank-turn setting; otherwise the camera
 -- stick still does.
 local function CanSteerWithLeftStick()
@@ -86,6 +112,26 @@ end
 
 local function SteersWithLeftStick()
 	return Setting("leftStick") and CanSteerWithLeftStick();
+end
+
+-- The alternative scheme's layout steers by tank turning.
+local function CanUseAlternative()
+	return canChangeLayout and canTankTurn;
+end
+
+local function SteersWithAlternative()
+	return Setting("scheme") == ALTERNATIVE_SCHEME and CanUseAlternative();
+end
+
+-- What a control scheme does, as the options page, the introduction and /autorunsteer scheme say it.
+local function DescribeScheme(scheme)
+	if scheme ~= ALTERNATIVE_SCHEME then
+		return "Default: pressing left stick forward / back or clicking it disengages autorun.";
+	elseif not CanUseAlternative() then
+		return "Alternative: not available on this client (it needs the controller layout).";
+	end
+	return ("Alternative: pressing left stick down disengages autorun, %s stick orbits the camera."):format(
+		SteersWithLeftStick() and "right" or "left");
 end
 
 -- Sets (a value) or removes (nil) a temp value, only when that changes it.
@@ -102,29 +148,30 @@ local function SetTempOverride(cvar, value)
 end
 
 local function UpdateOverride()
-	local enabled = Setting("enabled");
-	local steering = enabled and isSteering;
+	local steering = Setting("enabled") and isSteering;
 	local leftStick = Setting("leftStick");
-	-- Steering: the layout puts the sticks that way, the steering stick tank-turns, and turning
-	-- never slows the run to a walk (the run threshold).
-	local stick = (steering and canTankTurn and canChangeLayout and not layoutRefused and not inCombat)
+	-- The alternative scheme's steering: the layout puts the sticks that way, and the steering stick
+	-- tank-turns. While Blizzard's UI reads the movement stick the layout is out; while it reads the
+	-- camera stick, the layout leaves that to it.
+	local stick = (steering and SteersWithAlternative() and not layoutRefused and not inCombat and not uiMovement)
 		and (leftStick and "left" or "right") or nil;
 	-- The left stick aims the camera only once it's been let go of: the thumb that clicked it to
 	-- start steering often pushes it too, which would tilt the camera all the way.
 	local aim = stick ~= "left" or stickLetGo;
-	if not InCombatLockdown() and not Layout.Set(stick, aim) then
+	if not InCombatLockdown() and not Layout.Set(stick, aim, uiCamera) then
 		layoutRefused = true;
-		Print("the game wouldn't change the controller layout"
-			.. (leftStick and ", so pushing the left stick up or down can end this run."
-				or ", so the camera stick steers as it used to for this run."));
+		SystemText("the game wouldn't change the controller layout, so this run steers the default way.");
 	end
-	-- Without the layout, the left stick still tank-turns, and the camera stick steers through
-	-- "Turn Player with Camera".
+	-- Without the layout (the default scheme; the alternative one in combat, or while Blizzard's UI
+	-- reads the movement stick), the left stick tank-turns, and the camera stick steers through "Turn
+	-- Player with Camera".
 	local tankTurn = steering and canTankTurn and (Layout.Current() ~= nil or leftStick);
 	local cameraSteering = steering and not tankTurn;
-	SetTempOverride(TURN_WITH_CAMERA_CVAR, (canTurnWithCamera and cameraSteering) and ALWAYS_TURN_WITH_CAMERA or nil);
+	SetTempOverride(TURN_WITH_CAMERA_CVAR, canTurnWithCamera
+		and (cameraSteering and ALWAYS_TURN_WITH_CAMERA or tankTurn and TURN_WITH_CAMERA_WHEN_MOVING) or nil);
 	-- A new speed while it's on is set straight away.
 	SetTempOverride(TANK_TURN_CVAR, tankTurn and tostring(Setting("tankTurnSpeed")) or nil);
+	-- Tank turning never slows the run to a walk.
 	SetTempOverride(RUN_THRESHOLD_CVAR, (tankTurn and canRunAlways) and ALWAYS_RUN or nil);
 	-- Steering through the camera turns at the game's camera speed: the turn speed, once picked.
 	local picked = AutoRunSteerDB and AutoRunSteerDB.tankTurnSpeed;
@@ -132,27 +179,52 @@ local function UpdateOverride()
 		and tostring(math.max(MIN_CAMERA_SPEED, math.min(MAX_CAMERA_SPEED, picked))) or nil);
 end
 
--- Watches the left stick from the start of a steer until it's at rest, then lets it aim.
-local letGoWatcher = CreateFrame("Frame");
-letGoWatcher:Hide();
-letGoWatcher:SetScript("OnUpdate", function(self)
+-- Which of the alternative layout's sticks Blizzard's UI is reading (camera, movement), only looked
+-- at while that layout steers. (Protected: if Blizzard's UI ever won't be read, the layout goes on
+-- as if it weren't reading.)
+local function UISticks()
+	if not SteersWithAlternative() then
+		return false, false;
+	end
+	local ok, camera, movement = pcall(Layout.SticksInUse);
+	if not ok then
+		return false, false;
+	end
+	return camera, movement;
+end
+
+-- While steering with the alternative scheme: lets the left stick aim once it's at rest, and follows
+-- what Blizzard's UI reads.
+local steerWatcher = CreateFrame("Frame");
+steerWatcher:Hide();
+steerWatcher:SetScript("OnUpdate", function(self)
 	if not isSteering then
 		self:Hide();
-	elseif Layout.IsStickAtRest("Left") then
-		self:Hide();
-		stickLetGo = true;
+		return;
+	end
+	local changed = false;
+	if not stickLetGo and SteersWithAlternative() and Layout.IsStickAtRest("Left") then
+		stickLetGo, changed = true, true;
+	end
+	local camera, movement = UISticks();
+	if camera ~= uiCamera or movement ~= uiMovement then
+		uiCamera, uiMovement, changed = camera, movement, true;
+	end
+	if changed then
 		UpdateOverride();
 	end
 end);
 
 local function SetSteering(steering)
 	if steering and not isSteering then
-		stickLetGo = false;
-		letGoWatcher:Show();
+		-- (At rest already: the alternative layout goes in once, aiming.)
+		stickLetGo = SteersWithAlternative() and Layout.IsStickAtRest("Left");
+		uiCamera, uiMovement = UISticks();
+		steerWatcher:Show();
 	end
 	isSteering = steering;
 	if not steering then
-		layoutRefused = false;
+		layoutRefused, uiCamera, uiMovement = false, false, false;
 	end
 	UpdateOverride();
 end
@@ -187,11 +259,10 @@ local function AnyKeyDown(keys)
 	return #GetKeysDown(keys) > 0;
 end
 
+-- (Once a session, the first time it shows.)
 local function NoteCombat()
-	if not combatNoted and canChangeLayout and canTankTurn then
-		combatNoted = true;
-		Print("in combat the game doesn't let addons change the controller layout, so you steer as in 1.4 "
-			.. "until it ends.");
+	if not combatNoted and SteersWithAlternative() then
+		combatNoted = SystemText("In combat, reverting to default controller layout.");
 	end
 end
 
@@ -206,9 +277,7 @@ local function StartSteering()
 	if not overrides[TURN_WITH_CAMERA_CVAR] and not overrides[TANK_TURN_CVAR] then
 		return;
 	end
-	local leftStick = Setting("leftStick") and overrides[TANK_TURN_CVAR] ~= nil;
-
-	UIErrorsFrame:AddMessage(leftStick and "Autorun steering on (left stick)" or "Autorun steering on", 0.2, 1, 0.6);
+	UIErrorsFrame:AddMessage(SteersWithLeftStick() and "Autorun steering on (left stick)" or "Autorun steering on", 0.2, 1, 0.6);
 	if C_GamePad and C_GamePad.SetVibration then
 		C_GamePad.SetVibration("Low", RUMBLE_INTENSITY);
 		C_Timer.After(RUMBLE_TIME, function() C_GamePad.StopVibration(); end);
@@ -296,15 +365,17 @@ frame:SetScript("OnEvent", function(self, event, ...)
 		canRunAlways = CanTempOverride(RUN_THRESHOLD_CVAR);
 		canSetCameraSpeed = CanTempOverride(CAMERA_SPEED_CVAR);
 		if Layout.UndoLeftover() then
-			Print("put your controller's layout back: the game closed while you were steering.");
+			SystemText("put your controller's layout back: the game closed while you were steering.");
 		end
 		canChangeLayout = Layout.CanChange();
-		-- (The camera stick only steers through it when the layout can't be used.)
-		if not canTurnWithCamera and not (canTankTurn and canChangeLayout) then
-			Print("can't override " .. TURN_WITH_CAMERA_CVAR .. " on this client, so steering with the camera stick is unavailable.");
+		if not canTurnWithCamera then
+			SystemText("can't override " .. TURN_WITH_CAMERA_CVAR .. " on this client, so steering with the camera stick is unavailable.");
 		end
 		if Setting("leftStick") and not CanSteerWithLeftStick() then
-			Print(LEFT_STICK_UNAVAILABLE);
+			SystemText(LEFT_STICK_UNAVAILABLE);
+		end
+		if Setting("scheme") == ALTERNATIVE_SCHEME and not CanUseAlternative() then
+			SystemText(ALTERNATIVE_UNAVAILABLE);
 		end
 		if ns.RegisterOptions then
 			ns.RegisterOptions();
@@ -328,8 +399,8 @@ frame:SetScript("OnEvent", function(self, event, ...)
 	elseif event == "ADDON_ACTION_FORBIDDEN" or event == "ADDON_ACTION_BLOCKED" then
 		local addon, action = ...;
 		if addon == ADDON_NAME and not blockedNoted then
-			blockedNoted = true;
-			Print(("the game blocked %s%s."):format(tostring(action), event == "ADDON_ACTION_BLOCKED" and " in combat" or ""));
+			blockedNoted = SystemText(("the game blocked %s%s."):format(tostring(action),
+				event == "ADDON_ACTION_BLOCKED" and " in combat" or ""));
 		end
 		if addon == ADDON_NAME then
 			-- Only Blizzard's UI may change the controller layout: stop trying.
@@ -351,9 +422,6 @@ end);
 -- page shows it.
 local function SetOption(key, value)
 	AutoRunSteerDB[key] = value;
-	if key == "leftStick" and value and not CanSteerWithLeftStick() then
-		Print(LEFT_STICK_UNAVAILABLE);
-	end
 	UpdateOverride();
 	if ns.RefreshOptions then
 		ns.RefreshOptions();
@@ -371,7 +439,9 @@ local function ResetOptions()
 end
 
 ns.Setting, ns.SetOption, ns.ResetOptions = Setting, SetOption, ResetOptions;
-ns.CanSteerWithLeftStick = CanSteerWithLeftStick;
+ns.CanSteerWithLeftStick, ns.SteersWithLeftStick, ns.SteersWithAlternative = CanSteerWithLeftStick, SteersWithLeftStick,
+	SteersWithAlternative;
+ns.DEFAULT_SCHEME, ns.ALTERNATIVE_SCHEME, ns.DescribeScheme = DEFAULT_SCHEME, ALTERNATIVE_SCHEME, DescribeScheme;
 
 local function SteeringStickName()
 	return SteersWithLeftStick() and "left stick" or "camera stick";
@@ -388,15 +458,57 @@ local function ToggleValue(msg, word, key)
 	end
 end
 
+-- The commands that pick a setting's value by number ("stick 2"; the bare word picks the other
+-- one), and how each answers.
+local CHOICES = {
+	stick = { key = "leftStick", values = { [1] = false, [2] = true }, usage = "stick 1 (right) or 2 (left)",
+		Answer = function(leftStick)
+			if SteersWithLeftStick() then
+				Print("the left stick steers your autorun; the camera stick only moves the camera.");
+			elseif leftStick then
+				Print(LEFT_STICK_UNAVAILABLE);
+			else
+				Print("the camera stick steers your autorun.");
+			end
+		end },
+	scheme = { key = "scheme", values = { [1] = DEFAULT_SCHEME, [2] = ALTERNATIVE_SCHEME },
+		usage = "scheme 1 (Default) or 2 (Alternative)",
+		Answer = function(scheme)
+			Print("control scheme - " .. DescribeScheme(scheme));
+		end },
+	systemtext = { key = "systemText", values = { [0] = false, [1] = true }, usage = "systemtext 0 (off) or 1 (on)",
+		Answer = function(on)
+			Print(on and "system text on: AutoRunSteer's own messages show in chat."
+				or "system text off: AutoRunSteer only answers chat commands.");
+		end },
+};
+
+-- The value a choice command asks for: its number's, or the other one for the bare word; nil if the
+-- number isn't one of its.
+local function ChoiceValue(choice, arg)
+	if arg ~= "" then
+		return choice.values[tonumber(arg)];
+	end
+	local current = Setting(choice.key);
+	for _, value in pairs(choice.values) do
+		if value ~= current then
+			return value;
+		end
+	end
+end
+
 local function PrintStatus()
 	local cvars = {};
 	for _, cvar in ipairs(TEMP_CVARS) do
 		table.insert(cvars, cvar .. "=" .. tostring(C_CVar.GetCVar(cvar)));
 	end
-	Print(("enabled=%s, holdTime=%.1f, leftStick=%s, turnSpeed=%g, steering=%s, canChangeLayout=%s, layout=%s, %s, "
-		.. "autorun keys=[%s]"):format(tostring(Setting("enabled")), Setting("holdTime"), tostring(Setting("leftStick")),
-		Setting("tankTurnSpeed"), tostring(isSteering), tostring(canChangeLayout), tostring(Layout.Current()),
-		table.concat(cvars, ", "), table.concat(GetAutorunKeys(), ",")));
+	local uiSticks = (uiCamera and uiMovement and "camera+movement") or (uiCamera and "camera") or (uiMovement and "movement")
+		or "none";
+	Print(("enabled=%s, holdTime=%.1f, leftStick=%s, turnSpeed=%g, scheme=%s, systemText=%s, steering=%s, uiSticks=%s, "
+		.. "canChangeLayout=%s, layout=%s, %s, autorun keys=[%s]"):format(tostring(Setting("enabled")), Setting("holdTime"),
+		tostring(Setting("leftStick")), Setting("tankTurnSpeed"), Setting("scheme"), tostring(Setting("systemText")),
+		tostring(isSteering), uiSticks, tostring(canChangeLayout), tostring(Layout.Current()), table.concat(cvars, ", "),
+		table.concat(GetAutorunKeys(), ",")));
 end
 
 SLASH_AUTORUNSTEER1 = "/autorunsteer";
@@ -404,7 +516,9 @@ SlashCmdList.AUTORUNSTEER = function(msg)
 	msg = strtrim(msg or ""):lower();
 	local holdArg = msg:match("^hold%s+([%d%.]+)$");
 	local speedArg = msg:match("^turnspeed%s+([%d%.]+)$");
-	local leftStick = ToggleValue(msg, "leftstick", "leftStick");
+	local word, arg = msg:match("^(%a+)%s*(%S*)$");
+	local choice = word and CHOICES[word];
+	local leftStick = ToggleValue(msg, "leftstick", "leftStick"); -- (1.4's "leftstick [on|off]", still taken)
 	local enabled = ToggleValue(msg, "", "enabled");
 	if holdArg then
 		local seconds = tonumber(holdArg);
@@ -422,14 +536,17 @@ SlashCmdList.AUTORUNSTEER = function(msg)
 		end
 		SetOption("tankTurnSpeed", speed);
 		Print(("you turn at speed %g while steering."):format(speed));
+	elseif choice then
+		local value = ChoiceValue(choice, arg);
+		if value == nil then
+			Print(("use /autorunsteer %s."):format(choice.usage));
+		else
+			SetOption(choice.key, value);
+			choice.Answer(value);
+		end
 	elseif leftStick ~= nil then
 		SetOption("leftStick", leftStick);
-		-- (Left stick picked but unavailable: SetOption said why.)
-		if SteersWithLeftStick() then
-			Print("the left stick steers your autorun; the camera stick only moves the camera.");
-		elseif not leftStick then
-			Print("the camera stick steers your autorun.");
-		end
+		CHOICES.stick.Answer(leftStick);
 	elseif msg == "intro" then
 		if not ns.ShowIntro() then
 			Print("the introduction opens once combat ends.");

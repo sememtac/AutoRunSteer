@@ -37,7 +37,9 @@ function IsPlayerMoving() return world.moving end
 local rumbles, messages = {}, {}
 local STICK_NAMES = { "Left", "Right", "Gyro", "Pad", "Movement", "Camera", "Look", "Cursor" }
 local stickState = { Movement = { x = 0, y = 0 }, Camera = { x = 0, y = 0 } }
+local stickReads = 0
 C_GamePad = { GetActiveDeviceID = function() return 1 end, GetDeviceMappedState = function()
+	stickReads = stickReads + 1
 	local b, sticks = {}, {}
 	for i = 1, 20 do b[i] = false end
 	if world.keysDown.PADLSTICK then b[8] = true end
@@ -64,19 +66,23 @@ local DEFAULT_LAYOUT = { name = "All Devices", configID = {}, rawButtonMappings 
 } }
 local function deepCopy(t) local c = {} for k, v in pairs(t) do c[k] = type(v) == "table" and deepCopy(v) or v end return c end
 -- refuse = "forbidden": only Blizzard's UI may - SetConfig then does nothing. In combat the game refuses
--- SetConfig, DeleteConfig and ApplyConfigs, reporting each to the addon as blocked (counted in pad.blocked).
+-- SetConfig, DeleteConfig and ApplyConfigs, reporting each as blocked to a frame registered for that
+-- (counted in pad.blocked).
 local pad = { userLayout = nil, addonLayout = nil, inUse = deepCopy(DEFAULT_LAYOUT), refuse = nil, keepOnDelete = false, sets = 0, blocked = 0,
-	deletes = 0, applies = 0 }
+	deletes = 0, applies = 0, gets = 0 }
+local eventFrame
 local function blockedInCombat()
 	if not InCombatLockdown() then return false end
 	pad.blocked = pad.blocked + 1
-	eventFrame.OnEvent(eventFrame, "ADDON_ACTION_BLOCKED", "AutoRunSteer", "UNKNOWN()")
+	if eventFrame and eventFrame.events.ADDON_ACTION_BLOCKED then
+		eventFrame.OnEvent(eventFrame, "ADDON_ACTION_BLOCKED", "AutoRunSteer", "UNKNOWN()")
+	end
 	return true
 end
-local eventFrame
 local layoutApi = {
 	GetConfig = function(id)
 		assert(type(id) == "table" and id.vendorID == nil and id.productID == nil, "the all-controllers layout")
+		pad.gets = pad.gets + 1
 		local saved = pad.addonLayout or pad.userLayout
 		return saved and deepCopy(saved)
 	end,
@@ -112,8 +118,6 @@ local function stickInUse(name) for _, c in ipairs(pad.inUse.stickConfigs) do if
 local cast = { casting = nil, channel = nil }
 function UnitCastingInfo(u) assert(u == "player"); return cast.casting end
 function UnitChannelInfo(u) assert(u == "player"); return cast.channel end
-local validEvents = { UNIT_SPELLCAST_START = true, UNIT_SPELLCAST_CHANNEL_START = true }
-C_EventUtils = { IsEventValid = function(e) return validEvents[e] == true end }
 function hooksecurefunc(name, hook) local orig = assert(_G[name]); _G[name] = function(...) orig(...); hook(...) end end
 local combat = false
 function InCombatLockdown() return combat end
@@ -137,6 +141,7 @@ local function newFontString()
 	function fs:GetText() return self.text end
 	function fs:SetWidth(w) self.w = w end
 	function fs:SetJustifyH(j) self.justify = j end
+	function fs:SetFontObject(font) self.font = font end
 	return fs
 end
 local function newTexture()
@@ -151,6 +156,7 @@ end
 local function newFrame(kind, parent, template)
 	local f = { kind = kind, template = template, parent = parent, events = {}, scripts = {}, hooks = {}, shown = true, fontStrings = {} }
 	function f:RegisterEvent(e) self.events[e] = true end
+	function f:UnregisterEvent(e) self.events[e] = nil end
 	function f:RegisterUnitEvent(e, u) assert(u == "player"); self.events[e] = true end
 	function f:SetScript(k, fn) self.scripts[k] = fn; self[k] = fn end
 	function f:HookScript(k, fn) self.hooks[k] = fn end
@@ -171,7 +177,7 @@ local function newFrame(kind, parent, template)
 	function f:SetPoint(...) self.point = { ... } end
 	function f:SetSize(w, h) self.w, self.h = w, h end
 	function f:SetText(text) self.text = text end
-	function f:CreateFontString() local fs = newFontString(); self.fontStrings[#self.fontStrings + 1] = fs; return fs end
+	function f:CreateFontString(_, _, font) local fs = newFontString(); fs.font = font; self.fontStrings[#self.fontStrings + 1] = fs; return fs end
 	function f:SetChecked(v) self.checked = not not v end
 	function f:GetChecked() return self.checked end
 	function f:Click()
@@ -285,6 +291,15 @@ function focus:HandlePopupHide(frame)
 end
 local function focused(frame) for _, shown in ipairs(focus.shownFrames) do if shown == frame then return true end end return false end
 GamepadMode = { FrameControlsManager = focus }
+-- Blizzard's one listener for its stick bindings (InputAxisBinding.lua): right.func / left.func are
+-- set while one of its binding groups reads the "Camera" / "Movement" stick - the radial menu,
+-- flyouts, panels that scroll with the right stick, and the crossbar triggers' camera zoom.
+GAMEPAD_STICK_RIGHT = "PADRSTICK"
+local axisListener = { left = {}, right = {} }
+inputBindingAxisListener = axisListener
+local hudZoom = function() end
+GamepadTargetLogic = { hudModifierBindings = { axes = { [GAMEPAD_STICK_RIGHT] = hudZoom } } }
+local radial = function() end
 local categories = {}
 Settings = {
 	RegisterCanvasLayoutCategory = function(frame, name) return { frame = frame, name = name } end,
@@ -334,14 +349,15 @@ for _, file in ipairs(tocFiles) do
 	assert(loadfile(addonDir .. file))("AutoRunSteer", ns)
 end
 
-local watcher, letGoWatcher, introEvents
+-- (In the order AutoRunSteer.lua makes them: the steering watcher, then the hold watcher.)
+local steerWatcher, holdWatcher, introEvents
 for _, f in ipairs(frames) do
 	if f.events.ADDON_LOADED then eventFrame = f
-	elseif f.events.PLAYER_REGEN_DISABLED then introEvents = f
-	elseif f.OnUpdate and not watcher then watcher = f
-	elseif f.OnUpdate then letGoWatcher = f end
+	elseif f.events.PLAYER_REGEN_DISABLED and not f.events.ADDON_LOADED and not f.events.PLAYER_LOGIN then introEvents = f
+	elseif f.OnUpdate and not steerWatcher then steerWatcher = f
+	elseif f.OnUpdate then holdWatcher = f end
 end
-assert(watcher and letGoWatcher and eventFrame and introEvents and #frames == 4, "no frames made before login except the addon's four")
+assert(steerWatcher and holdWatcher and eventFrame and introEvents and #frames == 4, "no frames made before login except the addon's four")
 check(AutoRunSteerIntro == nil, "the introduction window isn't made until it shows")
 local function fire(e, ...) eventFrame.OnEvent(eventFrame, e, ...) end
 -- An event to every frame that registered it, as the game sends it.
@@ -354,8 +370,8 @@ local function advance(seconds)
 	local t = 0
 	while t < seconds - 1e-9 do
 		now = now + 0.05
-		if watcher.shown then watcher.OnUpdate(watcher, 0.05) end
-		if letGoWatcher.shown then letGoWatcher.OnUpdate(letGoWatcher, 0.05) end
+		if steerWatcher.shown then steerWatcher.OnUpdate(steerWatcher, 0.05) end
+		if holdWatcher.shown then holdWatcher.OnUpdate(holdWatcher, 0.05) end
 		for i = #timers, 1, -1 do
 			if timers[i].at <= now + 1e-9 then local timer = table.remove(timers, i); timer.fn() end
 		end
@@ -384,6 +400,9 @@ local function slash(msg) SlashCmdList.AUTORUNSTEER(msg) end
 local function lastPrint() return printed[#printed] or "" end
 
 fire("ADDON_LOADED", "AutoRunSteer"); fire("PLAYER_LOGIN"); fire("PLAYER_ENTERING_WORLD")
+-- AutoRunSteer's own messages ("Display System Text") are off by default; the tests read them.
+check(AutoRunSteerDB.systemText == nil and ns.Setting("systemText") == false, "Display System Text is off by default")
+AutoRunSteerDB.systemText = true
 
 press(0.2)
 check(autorun and eff() == "0", "quick tap: plain autorun")
@@ -414,7 +433,7 @@ stopAll()
 
 -- Ordinary stick walking (no button held) must never arm the hold check.
 setMoving(true); advance(1)
-check(eff() == "0" and not watcher.shown, "walking with the stick never triggers steering")
+check(eff() == "0" and not holdWatcher.shown, "walking with the stick never triggers steering")
 setMoving(false)
 
 -- Holding while turning autorun OFF.
@@ -469,7 +488,7 @@ check(eff() == "0", "logout: nothing left set")
 
 -- Steering with the left stick, by tank turning (this client has no controller layout API) ----
 check(AutoRunSteerDB.leftStick == nil and ns.Setting("leftStick") == false, "left stick steering is off by default")
-slash("leftstick")
+slash("stick")
 check(AutoRunSteerDB.leftStick == true and lastPrint():find("left stick steers"), "leftstick: flips it on: " .. lastPrint())
 check(temp.GamePadTankTurnSpeed == nil and temp.GamePadTurnWithCamera == nil, "turning it on while not steering overrides nothing")
 nMessages, nRumbles = #messages, #rumbles
@@ -497,9 +516,9 @@ check(eff() == "0" and tank() == "2", "cast while left-stick steering: still jus
 endCast()
 check(eff() == "0" and tank() == "2", "...after it too")
 -- Switching the stick mid-steer swaps the overrides.
-slash("leftstick off")
+slash("stick 1")
 check(eff() == "2" and temp.GamePadTankTurnSpeed == nil and lastPrint():find("camera stick steers"), "leftstick off mid-steer: camera stick steers")
-slash("leftstick on")
+slash("stick 2")
 check(eff() == "0" and tank() == "2", "leftstick on mid-steer: left stick steers")
 stopAll()
 check(temp.GamePadTankTurnSpeed == nil and temp.GamePadTurnWithCamera == nil, "stopping ends left-stick steering")
@@ -524,6 +543,20 @@ for _, exit in ipairs(exits) do
 	slash("on"); stopAll()
 end
 check(saved.GamePadTankTurnSpeed == "0" and saved.GamePadTurnWithCamera == "0", "saved values never touched")
+-- With the game's default "Turn Player with Camera" (it turns you in combat and while casting), left
+-- stick steering holds it at "when moving", which autorun isn't: the camera stick only moves the camera.
+saved.GamePadTurnWithCamera = "3"
+press(0.6)
+check(tank() == "2" and eff() == "0", "left stick steering, the game's default setting: the camera stick only moves the camera")
+stopAll()
+check(eff() == "3" and temp.GamePadTurnWithCamera == nil, "...the player's own value back after")
+slash("stick 1")
+press(0.6)
+check(eff() == "2" and temp.GamePadTankTurnSpeed == nil, "camera stick steering: you turn with the camera")
+stopAll()
+check(eff() == "3", "...back after")
+slash("stick 2")
+saved.GamePadTurnWithCamera = "0"
 
 -- A client that won't let the tank-turn setting be overridden either: the camera stick steers.
 local function relogin() printed = {}; fire("PLAYER_LOGIN") end
@@ -543,28 +576,54 @@ for _, case in ipairs({
 		case[1] .. ": the camera stick steers instead")
 	stopAll()
 end
-slash("leftstick off")
+slash("stick 1")
 relogin()
 check(#printed == 0, "unavailable but left stick off: login says nothing")
-slash("leftstick on")
+slash("stick 2")
 check(lastPrint():find("the left stick can't steer") and AutoRunSteerDB.leftStick == true, "picking the left stick when unavailable says why")
 flags.GamePadTankTurnSpeed = {}
 relogin()
 check(#printed == 0 and ns.CanSteerWithLeftStick() == true, "available again: login says nothing")
-slash("leftstick off")
+slash("stick 1")
 check(AutoRunSteerDB.leftStick == false, "leftstick off")
 slash("hold 0.8")
 check(AutoRunSteerDB.holdTime == 0.8, "hold 0.8 saved")
 slash("hold 3")
 check(AutoRunSteerDB.holdTime == 0.8 and lastPrint():find("between 0.2 and 2.0"), "hold 3 refused")
 -- A bare word flips its setting either way.
-for _, toggle in ipairs({ { "leftstick", "leftStick" }, { "", "enabled" } }) do
+for _, toggle in ipairs({ { "stick", "leftStick" }, { "", "enabled" } }) do
 	local before = ns.Setting(toggle[2])
 	slash(toggle[1])
 	local once = ns.Setting(toggle[2])
 	slash(toggle[1])
 	check(once == not before and ns.Setting(toggle[2]) == before, "/autorunsteer " .. toggle[1] .. " flips " .. toggle[2] .. " both ways")
 end
+-- The control scheme: Default (the 1.4 controls) unless picked otherwise.
+check(AutoRunSteerDB.scheme == nil and ns.Setting("scheme") == "default", "the default control scheme is Default")
+slash("scheme")
+check(AutoRunSteerDB.scheme == "alternative" and lastPrint():find("control scheme - Alternative: not available", 1, true),
+	"/autorunsteer scheme flips to Alternative, and says it's not available here (no layout API): " .. lastPrint())
+slash("scheme")
+check(AutoRunSteerDB.scheme == "default" and lastPrint():find("control scheme - Default: pressing left stick forward / back or clicking it disengages autorun.", 1, true),
+	"...and back, saying what it does: " .. lastPrint())
+slash("scheme 2"); slash("scheme 1")
+check(AutoRunSteerDB.scheme == "default", "scheme alternative / scheme default")
+-- A number a choice command doesn't have: it says which it takes, and changes nothing.
+for _, case in ipairs({ { "scheme 3", "scheme", "scheme 1 (Default) or 2 (Alternative)" },
+	{ "stick 0", "leftStick", "stick 1 (right) or 2 (left)" }, { "systemtext 2", "systemText", "systemtext 0 (off) or 1 (on)" },
+	{ "stick left", "leftStick", "stick 1 (right) or 2 (left)" } }) do
+	local before = AutoRunSteerDB[case[2]]
+	slash(case[1])
+	check(AutoRunSteerDB[case[2]] == before and lastPrint():find("use /autorunsteer " .. case[3] .. ".", 1, true),
+		"/autorunsteer " .. case[1] .. ": says which it takes: " .. lastPrint())
+end
+slash("status")
+check(lastPrint():find("scheme=default", 1, true), "status shows the scheme")
+-- 1.4's "leftstick [on|off]" still works.
+slash("leftstick on")
+check(AutoRunSteerDB.leftStick == true and lastPrint():find("left stick steers", 1, true), "leftstick on (1.4's command) still works")
+slash("leftstick")
+check(AutoRunSteerDB.leftStick == false and lastPrint():find("camera stick steers", 1, true), "...and a bare leftstick flips it")
 
 -- The options page ----------------------------------------------------------------------------
 check(#categories == 1 and categories[1].name == "AutoRunSteer", "options page registered once, under the addon's name")
@@ -573,16 +632,36 @@ check(panel and panel.OnRefresh and panel.OnDefault, "canvas page with refresh a
 check(panel.scripts.OnShow == nil and panel.scripts.OnHide == nil, "page has no OnShow / OnHide")
 local checks, sliders, stickDropdown = panel.Checks, panel.Sliders, panel.StickDropdown
 local function shown(key) return sliders[key].Labels[MinimalSliderWithSteppersMixin.Label.Right]:GetText() end
-check(checks.enabled and checks.castTurn == nil and checks.leftStick == nil and stickDropdown and sliders.holdTime and sliders.tankTurnSpeed,
-	"page has the enabled checkbox, the steering stick dropdown and the hold time / turn speed sliders (no casting)")
+check(checks.enabled and checks.castTurn == nil and checks.leftStick == nil and stickDropdown and panel.SchemeDropdown and sliders.holdTime
+	and sliders.tankTurnSpeed, "page has the enabled checkbox, the steering stick and control scheme dropdowns and the hold time / turn speed sliders (no casting)")
 panel:OnRefresh()
-check(checks.enabled:GetChecked() == true, "checkboxes show the settings")
+check(checks.enabled:GetChecked() == true and checks.systemText:GetChecked() == true, "checkboxes show the settings")
+checks.systemText:Click()
+check(AutoRunSteerDB.systemText == false, "Display System Text: unticking it turns it off")
+checks.systemText:Click()
+check(AutoRunSteerDB.systemText == true, "...and ticking it on")
 check(stickDropdown.text == "Right stick" and #stickDropdown.radios == 2 and stickDropdown.radios[2].text == "Left stick",
 	"steering stick dropdown: right or left, showing the right stick")
 check(shown("holdTime") == "0.8 s" and shown("tankTurnSpeed") == "2.0" and sliders.tankTurnSpeed.Slider:GetValue() == 2, "sliders show the settings")
 check(sliders.holdTime.Slider.min == 0.2 and sliders.holdTime.Slider.max == 2 and sliders.tankTurnSpeed.Slider.min == 0.1
 	and sliders.tankTurnSpeed.Slider.max == 20, "the sliders' ends are the commands'")
 check(panel.StickNote:GetText() == "", "no 'not available' note when the client allows it")
+local schemeDropdown = panel.SchemeDropdown
+check(schemeDropdown.text == "Default" and #schemeDropdown.radios == 2 and schemeDropdown.radios[2].text == "Alternative",
+	"control scheme dropdown: Default or Alternative, showing Default")
+check(panel.DefaultLine:GetText() == "Default: pressing left stick forward / back or clicking it disengages autorun."
+	and panel.DefaultLine.font == "GameFontHighlightSmall" and panel.AlternativeLine.font == "GameFontDisableSmall",
+	"under it, what each scheme does, the one in use bright")
+check(panel.AlternativeLine:GetText():find("not available", 1, true), "no controller layout here: the alternative line says it's not available")
+printed = {}
+check(schemeDropdown.parent:OnSmartNavClick() and AutoRunSteerDB.scheme == "alternative" and schemeDropdown.text == "Alternative"
+	and panel.AlternativeLine.font == "GameFontHighlightSmall" and panel.DefaultLine.font == "GameFontDisableSmall",
+	"A on it picks Alternative, its line bright")
+check(panel.AlternativeLine:GetText():find("not available", 1, true) and not lastPrint():find("steers the default way", 1, true),
+	"...its line says it's not available here (no chat)")
+schemeDropdown:OpenMenu()
+check(AutoRunSteerDB.scheme == "default" and schemeDropdown.text == "Default" and not schemeDropdown.menuOpen
+	and panel.DefaultLine.font == "GameFontHighlightSmall", "a click picks the other scheme without opening a menu")
 check(stickDropdown.parent:OnSmartNavClick() and AutoRunSteerDB.leftStick == true and stickDropdown.text == "Left stick",
 	"A on the dropdown picks the left stick")
 press(1)
@@ -597,7 +676,7 @@ stickDropdown.parent.IncrementButton:Click()
 check(AutoRunSteerDB.leftStick == true and stickDropdown.text == "Left stick", "> stops at the left stick")
 stickDropdown.parent.DecrementButton:Click()
 check(AutoRunSteerDB.leftStick == false and stickDropdown.text == "Right stick", "< steps back to the right stick")
-slash("leftstick on")
+slash("stick 2")
 check(stickDropdown.text == "Left stick", "a slash change shows on the page")
 slash("turnspeed 3")
 check(shown("tankTurnSpeed") == "3.0" and sliders.tankTurnSpeed.Slider:GetValue() == 3 and tank() == "3", "turnspeed shows on the slider, applied live")
@@ -636,19 +715,55 @@ check(AutoRunSteerDB.holdTime == 0.2, "hold stops at 0.2")
 checks.enabled:Click()
 check(AutoRunSteerDB.enabled == false and temp.GamePadTankTurnSpeed == nil and temp.GamePadTurnWithCamera == nil, "enabled checkbox off mid-steer: overrides cleared")
 -- Defaults.
+AutoRunSteerDB.scheme = "alternative"
 panel:OnDefault()
 check(ns.Setting("enabled") == true and ns.Setting("holdTime") == 0.5 and ns.Setting("leftStick") == false
-	and ns.Setting("tankTurnSpeed") == 1 and AutoRunSteerDB.tankTurnSpeed == nil, "defaults (unset)")
-check(checks.enabled:GetChecked() and stickDropdown.text == "Right stick"
+	and ns.Setting("tankTurnSpeed") == 1 and AutoRunSteerDB.tankTurnSpeed == nil and AutoRunSteerDB.scheme == nil
+	and ns.Setting("scheme") == "default" and ns.Setting("systemText") == false, "defaults (unset)")
+check(checks.enabled:GetChecked() and not checks.systemText:GetChecked() and stickDropdown.text == "Right stick" and schemeDropdown.text == "Default"
 	and shown("holdTime") == "0.5 s" and shown("tankTurnSpeed") == "1.0", "page shows the defaults")
 panel:OnRefresh()
 check(AutoRunSteerDB.tankTurnSpeed == nil and AutoRunSteerDB.holdTime == nil, "showing the settings doesn't save them (the turn speed stays unpicked)")
+AutoRunSteerDB.systemText = true
 stopAll()
 -- Tooltips.
 stickDropdown.hooks.OnEnter(stickDropdown)
 check(tooltip.shown and tooltip.owner == stickDropdown and tooltip.text:find("Which stick steers"), "dropdown tooltip")
 stickDropdown.hooks.OnLeave(stickDropdown)
 check(not tooltip.shown, "tooltip hides")
+schemeDropdown.hooks.OnEnter(schemeDropdown)
+check(tooltip.text:find("Default: your controls stay the game's", 1, true) and tooltip.text:find("Alternative:", 1, true),
+	"control scheme tooltip: both schemes")
+schemeDropdown.hooks.OnLeave(schemeDropdown)
+checks.systemText.hooks.OnEnter(checks.systemText)
+check(tooltip.text == "Display AutoRunSteer's system messages (/autorunsteer systemtext 0/1)", "Display System Text tooltip: " .. tostring(tooltip.text))
+checks.systemText.hooks.OnLeave(checks.systemText)
+-- The chat commands, listed at the bottom of the page: each one the addon takes, and all of them on
+-- the page (the Settings panel's page is about 600 pixels tall).
+do
+	local listed, lowest = {}, 0
+	for _, fs in ipairs(panel.fontStrings) do
+		local command = (fs:GetText() or ""):match("^/autorunsteer ?(.*)$")
+		if command then listed[#listed + 1] = command end
+		if fs.point and fs.point[3] then lowest = math.min(lowest, fs.point[3]) end
+	end
+	check(#listed == 8 and lowest > -590, "the page lists the eight chat commands, all on the page (lowest line at " .. lowest .. ")")
+	local settingsBefore = deepCopy(AutoRunSteerDB)
+	for _, command in ipairs(listed) do
+		-- ("stick 1/2": both numbers; a command without one twice, so a flip flips back.)
+		local word, first, second = command:match("^(%a+) (%d)/(%d)$")
+		if command ~= "status" and command ~= "intro" then
+			for _, run in ipairs(word and { word .. " " .. first, word .. " " .. second } or { command, command }) do
+				slash(run)
+				check(not lastPrint():find("enabled=", 1, true) and not lastPrint():find("use /autorunsteer", 1, true),
+					"/autorunsteer " .. run .. " is a command the addon takes")
+			end
+		end
+	end
+	for key in pairs(AutoRunSteerDB) do AutoRunSteerDB[key] = nil end
+	for key, value in pairs(settingsBefore) do AutoRunSteerDB[key] = value end
+	panel:OnRefresh()
+end
 -- Unavailable on this client: the page says so.
 flags.GamePadTankTurnSpeed = nil
 relogin(); panel:OnRefresh()
@@ -665,12 +780,16 @@ now = now + 1
 navRefreshes = 0
 panel.OnUpdate(panel)
 check(navRefreshes == 1, "page in view: buttons re-listed")
-local holdTime, stickControl = panel.Sliders.holdTime, panel.StickDropdown.parent
+local holdTime, stickControl, schemeControl = panel.Sliders.holdTime, panel.StickDropdown.parent, panel.SchemeDropdown.parent
 local function jump(control, direction) return navJumps[control] and navJumps[control][direction] end
 check(jump(checks.enabled, "DOWN") == holdTime.Back and jump(holdTime.Back, "DOWN") == stickControl and jump(holdTime.Forward, "DOWN") == stickControl
-	and jump(stickControl, "DOWN") == turnSpeed.Back and jump(turnSpeed.Back, "DOWN") == panel.IntroButton
-	and jump(turnSpeed.Forward, "DOWN") == panel.IntroButton, "D-pad down: Enable, hold time, steering stick, turn speed, Show Introduction")
-check(jump(panel.IntroButton, "UP") == turnSpeed.Back and jump(turnSpeed.Forward, "UP") == stickControl and jump(stickControl, "UP") == holdTime.Back
+	and jump(stickControl, "DOWN") == schemeControl and jump(schemeControl, "DOWN") == turnSpeed.Back
+	and jump(turnSpeed.Back, "DOWN") == checks.systemText and jump(turnSpeed.Forward, "DOWN") == checks.systemText
+	and jump(checks.systemText, "DOWN") == panel.IntroButton,
+	"D-pad down: Enable, hold time, steering stick, control scheme, turn speed, Display System Text, Show Introduction")
+check(jump(panel.IntroButton, "UP") == checks.systemText and jump(checks.systemText, "UP") == turnSpeed.Back
+	and jump(turnSpeed.Forward, "UP") == schemeControl
+	and jump(schemeControl, "UP") == stickControl and jump(stickControl, "UP") == holdTime.Back
 	and jump(holdTime.Forward, "UP") == checks.enabled, "D-pad up: the same rows back")
 check(jump(checks.enabled, "UP") == nil and jump(panel.IntroButton, "DOWN") == nil, "above the first row and below the last stay the panel's")
 local jumpCalls = navJumpCalls
@@ -710,17 +829,18 @@ for _, exit in ipairs(exits) do
 	check(on and temp.GamePadCameraYawSpeed == nil, "the camera stick's turn speed ends on " .. exit[1])
 	slash("on"); stopAll()
 end
-slash("leftstick on")
+slash("stick 2")
 press(0.6)
 check(tank() == "3" and temp.GamePadCameraYawSpeed == nil, "left stick: tank turns at the speed, camera speed untouched")
 stopAll()
-slash("leftstick off")
+slash("stick 1")
 flags.GamePadCameraYawSpeed = nil; relogin()
 press(0.6)
 check(eff() == "2" and temp.GamePadCameraYawSpeed == nil, "no camera speed setting on this client: steering still works")
 stopAll()
 flags.GamePadCameraYawSpeed = {}; relogin()
 panel:OnDefault()
+AutoRunSteerDB.systemText = true
 press(0.6)
 check(AutoRunSteerDB.tankTurnSpeed == nil and temp.GamePadCameraYawSpeed == nil, "Defaults: back to the game's camera speed")
 stopAll()
@@ -739,7 +859,42 @@ check(#printed == 0 and ns.CanSteerWithLeftStick(), "layout API: login says noth
 slash("status")
 check(lastPrint():find("canChangeLayout=true, layout=nil", 1, true) and lastPrint():find("GamePadRunThreshold=0.5", 1, true),
 	"status shows the layout and the run threshold: " .. lastPrint())
-slash("leftstick on")
+panel:OnRefresh()
+check(panel.AlternativeLine:GetText() == "Alternative: pressing left stick down disengages autorun, left stick orbits the camera.",
+	"with the controller layout, the alternative line says what it does")
+-- The Default scheme leaves the controller layout as the game has it, whichever stick steers, in
+-- combat or not, Blizzard's UI reading the sticks or not.
+local calls, reads = pad.gets + pad.sets + pad.deletes + pad.applies, stickReads
+local listenerReads = 0
+inputBindingAxisListener = setmetatable({}, { __index = function(_, k) listenerReads = listenerReads + 1; return axisListener[k] end })
+printed = {}
+for _, stick in ipairs({ "off", "on" }) do
+	slash("leftstick " .. stick)
+	press(0.6)
+	local on = temp.GamePadTurnWithCamera ~= nil
+	axisListener.right.func = radial; advance(0.1); axisListener.right.func = nil
+	slash("turnspeed 3"); slash("stick"); slash("stick"); slash("hold 0.6")
+	stopAll()
+	combat = true; press(0.6)
+	local onInCombat = temp.GamePadTurnWithCamera ~= nil
+	stopAll(); combat = false
+	check(on and onInCombat, "Default: steering with the " .. (stick == "on" and "left" or "camera") .. " stick, in and out of combat")
+end
+check(pad.gets + pad.sets + pad.deletes + pad.applies == calls and pad.blocked == 0
+	and not table.concat(printed, " | "):find("layout", 1, true), "...never touches the controller layout, and says nothing about it")
+check(listenerReads == 0 and stickReads == reads, "...nor reads Blizzard's stick listener or the controller's sticks")
+inputBindingAxisListener = axisListener
+slash("turnspeed 1"); slash("hold 0.5")
+press(0.6)
+check(tank() == "1" and runThreshold() == "0" and eff() == "0" and stickInUse("Movement").axisY == "LStickY",
+	"Default, left stick: tank turning without ever walking; its up/down still moves you (so it stops the run)")
+stopAll()
+-- The Alternative scheme: the steering layout (as in 1.5).
+printed = {}
+slash("scheme 2")
+check(ns.Setting("scheme") == "alternative" and #printed == 1 and not printed[1]:find("default way", 1, true),
+	"Alternative picked, available: nothing to warn about")
+slash("stick 2")
 press(0.2)
 check(autorun and pad.addonLayout == nil and pad.sets == 0 and temp.GamePadTankTurnSpeed == nil, "quick tap: nothing changes")
 stopAll()
@@ -757,19 +912,19 @@ for _, axis in ipairs(pad.addonLayout.axisConfigs) do
 end
 check(triggers == 2 and #pad.addonLayout.stickConfigs == 8, "the steering layout carries the whole game layout, triggers and all eight sticks")
 check(tank() == "1" and runThreshold() == "0", "the left stick tank-turns and never walks")
-check(temp.GamePadTurnWithCamera == nil, "the camera stick isn't made to steer: it looks around")
+check(temp.GamePadTurnWithCamera == "0", "the camera stick isn't made to steer: it looks around (Turn Player with Camera held at \"when moving\")")
 check(messages[#messages] == "Autorun steering on (left stick)" and #messages == nMessages + 1, "left stick message")
 slash("status")
 check(lastPrint():find("layout=left", 1, true) and lastPrint():find("GamePadRunThreshold=0,", 1, true), "status shows the layout in and the run threshold")
 startCast(); advance(0.2)
-check(temp.GamePadTurnWithCamera == nil and stickInUse("Movement").axisY == "PStickY" and tank() == "1", "a cast mid-steer changes nothing")
+check(temp.GamePadTurnWithCamera == "0" and stickInUse("Movement").axisY == "PStickY" and tank() == "1", "a cast mid-steer changes nothing")
 endCast()
-check(temp.GamePadTurnWithCamera == nil and stickInUse("Movement").axisY == "PStickY", "...after it too")
-slash("leftstick off")
+check(temp.GamePadTurnWithCamera == "0" and stickInUse("Movement").axisY == "PStickY", "...after it too")
+slash("stick 1")
 check(sticks() == "RStickX/PStickY LStickX/RStickY" and (pad.addonLayout.comment or ""):find("^AutoRunSteer:") and tank() == "1"
-	and temp.GamePadTurnWithCamera == nil, "leftstick off mid-steer: the camera stick steers the same way, the left stick looks around")
-slash("leftstick on")
-check(sticks() == "LStickX/PStickY RStickX/LStickY" and tank() == "1" and temp.GamePadTurnWithCamera == nil,
+	and temp.GamePadTurnWithCamera == "0", "leftstick off mid-steer: the camera stick steers the same way, the left stick looks around")
+slash("stick 2")
+check(sticks() == "LStickX/PStickY RStickX/LStickY" and tank() == "1" and temp.GamePadTurnWithCamera == "0",
 	"leftstick on mid-steer: back to the left stick, built from the layout from before steering")
 stopAll()
 check(stickInUse("Movement").axisY == "LStickY" and pad.addonLayout == nil and temp.GamePadRunThreshold == nil and temp.GamePadTankTurnSpeed == nil,
@@ -809,23 +964,23 @@ world.keysDown.PADLSTICK = false
 stickState.Left = { x = 0, y = 0, len = 0 }
 advance(0.1)
 stopAll()
-slash("leftstick off")
+slash("stick 1")
 stickState.Left = { x = 0, y = 1, len = 1 }
 press(0.6)
 check(sticks() == "RStickX/PStickY LStickX/RStickY", "right stick steering: the left stick's push changes nothing")
 stopAll()
 stickState.Left = { x = 0, y = 0, len = 0 }
-slash("leftstick on")
+slash("stick 2")
 -- Steering with the camera stick, mirrored: it tank-turns with its up/down taken away, and the left
 -- stick looks around.
-slash("leftstick off")
+slash("stick 1")
 nMessages = #messages
 press(0.6)
 check(sticks() == "RStickX/PStickY LStickX/RStickY",
 	"camera stick steering: it turns (movement X) and aims (camera Y); the left stick swings the camera (camera X)")
 check(stickInUse("Movement").deadzone == 0.25 and stickInUse("Camera").deadzoneY == 0.2 and stickInUse("Cursor").axisX == "RStickX",
 	"each stick keeps its own deadzones; the cursor stays")
-check(tank() == "1" and runThreshold() == "0" and temp.GamePadTurnWithCamera == nil and temp.GamePadCameraYawSpeed == nil,
+check(tank() == "1" and runThreshold() == "0" and temp.GamePadTurnWithCamera == "0" and temp.GamePadCameraYawSpeed == nil,
 	"camera stick steering: tank turning, not through the camera")
 check(messages[#messages] == "Autorun steering on" and #messages == nMessages + 1, "camera stick steering message")
 slash("status")
@@ -834,9 +989,9 @@ slash("turnspeed 3")
 check(tank() == "3" and temp.GamePadCameraYawSpeed == nil, "turn speed: the same tank speed as the left stick")
 slash("turnspeed 1")
 startCast(); advance(0.2)
-check(temp.GamePadTurnWithCamera == nil and sticks() == "RStickX/PStickY LStickX/RStickY", "a cast mid-steer changes nothing")
+check(temp.GamePadTurnWithCamera == "0" and sticks() == "RStickX/PStickY LStickX/RStickY", "a cast mid-steer changes nothing")
 endCast()
-check(temp.GamePadTurnWithCamera == nil, "...after it too")
+check(temp.GamePadTurnWithCamera == "0", "...after it too")
 stopAll()
 check(sticks() == "LStickX/LStickY RStickX/RStickY" and pad.addonLayout == nil and temp.GamePadTankTurnSpeed == nil and temp.GamePadRunThreshold == nil,
 	"stopping puts the sticks back")
@@ -848,13 +1003,67 @@ for _, exit in ipairs(exits) do
 		"camera stick steering ends on " .. exit[1])
 	slash("on"); stopAll()
 end
+-- While one of Blizzard's menus reads the camera stick (the radial menu, a flyout, a panel scrolling
+-- with the right stick), the game lets nothing else move the camera: the layout leaves the camera
+-- stick to the menu, the run goes on, and only autorun can end it.
+press(0.6)
+axisListener.right.func = radial; advance(0.1)
+check(sticks() == "PStickX/PStickY RStickX/RStickY" and pad.addonLayout ~= nil and autorun and tank() == "1",
+	"radial menu up mid-steer, right stick steering: the right stick picks, the left stick does nothing, the run goes straight on")
+slash("status")
+check(lastPrint():find("steering=true, uiSticks=camera,", 1, true) and lastPrint():find("layout=right", 1, true), "status shows it: " .. lastPrint())
+axisListener.right.func = nil; advance(0.1)
+check(sticks() == "RStickX/PStickY LStickX/RStickY" and tank() == "1", "...closed: steering and orbiting again")
+axisListener.right.func = hudZoom; advance(0.1)
+check(sticks() == "RStickX/PStickY LStickX/RStickY", "holding a crossbar trigger (its camera zoom) doesn't count")
+axisListener.right.func = nil
+axisListener.left.func = radial; advance(0.1)
+check(pad.addonLayout == nil and eff() == "2", "something reading the movement stick: the layout out, steering the default way")
+axisListener.left.func = nil; advance(0.1)
+check(pad.addonLayout ~= nil, "...done: the layout back")
+slash("stick 2")
+axisListener.right.func = radial; advance(0.1)
+check(sticks() == "LStickX/PStickY RStickX/RStickY" and tank() == "1" and eff() == "0",
+	"left stick steering: the left stick steers on, the right stick picks, nothing but autorun ends the run")
+axisListener.right.func = nil; advance(0.1)
+check(sticks() == "LStickX/PStickY RStickX/LStickY", "...closed: aiming again")
+slash("stick 1")
+stopAll()
+axisListener.right.func = radial
+local setsBefore = pad.sets
+press(0.6)
+check(sticks() == "PStickX/PStickY RStickX/RStickY" and pad.sets == setsBefore + 1, "steering started with the radial up: the menu's layout goes in at once")
+axisListener.right.func = nil; advance(0.1)
+check(sticks() == "RStickX/PStickY LStickX/RStickY", "...and the steering one once it closes")
+stopAll()
+local before = pad.sets + pad.deletes + pad.applies
+axisListener.right.func = radial; advance(0.5); axisListener.right.func = nil; advance(0.5)
+check(pad.sets + pad.deletes + pad.applies == before and not steerWatcher.shown, "not steering: the radial changes nothing, nothing watches")
+-- Blizzard's listener unreadable (forbidden one day, say): the layout goes in as if nothing read the sticks.
+local realListener = inputBindingAxisListener
+inputBindingAxisListener = setmetatable({}, { __index = function() error("Attempt to access forbidden object") end })
+press(0.6)
+check(pad.addonLayout ~= nil and tank() == "1", "listener unreadable: steering starts anyway")
+stopAll()
+inputBindingAxisListener = realListener
+-- Switching the scheme mid-steer: the layout comes out (or goes in) at once, and steering goes on.
+press(0.6)
+slash("scheme 1")
+check(pad.addonLayout == nil and eff() == "2" and temp.GamePadTankTurnSpeed == nil, "scheme default mid-steer: the layout out, the camera stick steers the default way")
+slash("scheme 2")
+check(sticks() == "RStickX/PStickY LStickX/RStickY" and tank() == "1", "scheme alternative mid-steer: the layout in")
+stopAll()
 -- In combat the game refuses layout changes, so none are asked: the camera stick steers as in 1.4.
 combat = true
-printed = {}
+slash("systemtext 0"); printed = {}
 press(0.6)
 check(sticks() == "LStickX/LStickY RStickX/RStickY" and eff() == "2" and temp.GamePadTankTurnSpeed == nil and pad.blocked == 0,
 	"in combat: no layout asked for, the camera stick steers as it used to")
-check(table.concat(printed, " | "):find("in combat the game doesn't let addons change the controller layout", 1, true), "...and says so")
+check(#printed == 0, "...quietly, with Display System Text off")
+stopAll()
+slash("systemtext 1"); printed = {}
+press(0.6)
+check(table.concat(printed, " | "):find("In combat, reverting to default controller layout.", 1, true), "...with it on, it says so")
 stopAll()
 printed = {}
 press(0.6)
@@ -866,7 +1075,7 @@ press(0.6)
 check(pad.addonLayout == nil and eff() == "2", "no tank-turn setting: no layout, the camera stick steers as it used to")
 stopAll()
 flags.GamePadTankTurnSpeed = {}; relogin()
-slash("leftstick on")
+slash("stick 2")
 -- The game closed mid-steer: the saved layout loads again, and the next login undoes it.
 press(0.6)
 local leftover = deepCopy(pad.addonLayout)
@@ -905,7 +1114,7 @@ pad.keepOnDelete = false; layoutApi.DeleteConfig({}); layoutApi.ApplyConfigs()
 combat = true
 press(0.6)
 check(stickInUse("Movement").axisY == "LStickY" and pad.addonLayout == nil and tank() == "1" and runThreshold() == "0"
-	and temp.GamePadTurnWithCamera == nil and pad.blocked == 0, "in combat: still tank-turning, with the up/down left, nothing blocked")
+	and temp.GamePadTurnWithCamera == "0" and pad.blocked == 0, "in combat: still tank-turning, with the up/down left, nothing blocked")
 local sets = pad.sets
 slash("turnspeed 2")
 check(pad.sets == sets and tank() == "2", "no layout asked for while combat lasts")
@@ -940,9 +1149,12 @@ check(pad.addonLayout ~= nil and pad.blocked == 0, "login in combat with a lefto
 combat = false; broadcast("PLAYER_REGEN_ENABLED")
 check(pad.addonLayout == nil and stickInUse("Movement").axisY == "LStickY", "...undone once combat ends")
 -- Anything blocked is reported once a session at most.
-printed = {}
+slash("systemtext 0"); printed = {}
+fire("ADDON_ACTION_BLOCKED", "AutoRunSteer", "UNKNOWN()")
+check(#printed == 0, "a blocked action with Display System Text off: quiet")
+slash("systemtext 1"); printed = {}
 fire("ADDON_ACTION_BLOCKED", "AutoRunSteer", "UNKNOWN()"); fire("ADDON_ACTION_BLOCKED", "AutoRunSteer", "UNKNOWN()")
-check(#printed <= 1, "a blocked action is reported once a session at most")
+check(#printed == 1 and printed[1]:find("blocked UNKNOWN()", 1, true), "...with it on, reported once a session at most")
 -- The game keeps the layout but not the new up/down axis: treated as refused, and nothing left saved.
 pad.rejectAxisY = true
 printed = {}
@@ -951,6 +1163,27 @@ check(pad.addonLayout == nil and stickInUse("Movement").axisY == "LStickY" and t
 	and table.concat(printed, " | "):find("wouldn't change the controller layout", 1, true), "up/down axis not kept: tank turning without the layout, says so")
 stopAll()
 pad.rejectAxisY = false
+-- With "Display System Text" off, AutoRunSteer keeps its own messages to itself; chat commands still answer.
+slash("systemtext 0")
+check(AutoRunSteerDB.systemText == false and lastPrint():find("system text off", 1, true), "systemtext off: " .. lastPrint())
+pad.rejectAxisY = true
+printed = {}
+press(0.6)
+check(pad.addonLayout == nil and tank() == "1" and #printed == 0, "...the layout refused: steering the default way, quietly")
+stopAll()
+pad.rejectAxisY = false
+pad.addonLayout, pad.inUse = deepCopy(leftover), deepCopy(leftover)
+relogin()
+check(pad.addonLayout == nil and #printed == 0, "...a leftover layout put back without a word")
+flags.GamePadTankTurnSpeed = nil; relogin()
+check(#printed == 0, "...nothing said at login about what this client can't do")
+slash("stick 2")
+check(lastPrint():find("the left stick can't steer", 1, true), "...but the command says why")
+slash("status")
+check(lastPrint():find("systemText=false", 1, true), "...and status answers: " .. lastPrint())
+flags.GamePadTankTurnSpeed = {}; relogin()
+slash("systemtext")
+check(AutoRunSteerDB.systemText == true and lastPrint():find("system text on", 1, true), "a bare systemtext flips it back on")
 -- Only Blizzard's UI may (forbidden): it stops trying.
 pad.refuse = "forbidden"
 press(0.6)
@@ -980,7 +1213,18 @@ press(0.6)
 check(tank() == "1" and temp.GamePadRunThreshold == nil and stickInUse("Movement").axisY == "PStickY", "no run threshold setting: the rest still works")
 stopAll()
 flags.GamePadRunThreshold = {}; relogin()
+-- Without the controller layout (here: no layout API), the Alternative scheme steers the default way, and says so.
+slash("stick 1")
 setLayoutApi(false); relogin()
+check(table.concat(printed, " | "):find("alternative control scheme steers the default way", 1, true), "Alternative without the layout API: login says so")
+press(0.6)
+check(eff() == "2" and pad.addonLayout == nil and temp.GamePadTankTurnSpeed == nil, "...and the camera stick steers the default way")
+stopAll()
+slash("scheme 1")
+printed = {}
+slash("scheme 2")
+check(lastPrint():find("control scheme - Alternative: not available", 1, true), "picking it then says it's not available")
+slash("scheme 1")
 
 -- The introduction ------------------------------------------------------------------------------
 setLayoutApi(true); relogin()
@@ -997,40 +1241,69 @@ advance(0.2)
 local intro = AutoRunSteerIntro
 check(intro and intro:IsShown() and intro.strata == "DIALOG" and intro.title == "AutoRunSteer", "logging in: the introduction shows after 3 seconds")
 check(focused(intro) and focus.shows == 1, "it joins the controller UI as a popup")
-check(navJumps[intro.StickControl] and navJumps[intro.StickControl].DOWN == intro.Done and navJumps[intro.Done].UP == intro.StickControl,
-	"D-pad: down from the steering stick dropdown to Done, and back up")
+check(navJumps[intro.StickControl] and navJumps[intro.StickControl].DOWN == intro.SchemeControl and navJumps[intro.SchemeControl].DOWN == intro.Done
+	and navJumps[intro.Done].UP == intro.SchemeControl and navJumps[intro.SchemeControl].UP == intro.StickControl,
+	"D-pad: down the steering stick and control scheme dropdowns to Done, and back up")
 check(#navTargets == 2 and navTargets[1].frame == intro and navTargets[1].button == intro.StickControl and navTargets[2].button == nil,
 	"the D-pad cursor goes to the steering stick dropdown, the target cleared again")
 check(intro.StickDropdown.text == "Right stick" and #intro.StickDropdown.radios == 2 and intro.StickDropdown.radios[2].text == "Left stick",
 	"the steering stick dropdown, as in Options, showing the right stick")
-check(intro.Sticks:GetText() == "Steer with right stick. Orbit camera with left stick.", "it says what each stick does")
+check(intro.Sticks:GetText() == "Steer with right stick: you turn with the camera.", "it says what the steering stick does")
 local function says(text)
 	for _, fs in ipairs(intro.fontStrings) do if fs:GetText() == text then return true end end
 	return false
 end
-check(says("Press autorun again to exit steering mode."), "it says how to leave steering mode")
-check(says("You can change this in Options > AddOns > AutoRunSteer."), "it says where to change it")
+check(intro.SchemeDropdown.text == "Default" and #intro.SchemeDropdown.radios == 2 and intro.SchemeDropdown.radios[2].text == "Alternative",
+	"the control scheme dropdown, as in Options, showing Default")
+check(intro.DefaultLine:GetText() == "Default: pressing left stick forward / back or clicking it disengages autorun."
+	and intro.AlternativeLine:GetText() == "Alternative: pressing left stick down disengages autorun, left stick orbits the camera."
+	and intro.DefaultLine.font == "GameFontHighlightSmall" and intro.AlternativeLine.font == "GameFontDisableSmall",
+	"under it, what each scheme does (how to leave steering mode), the one in use bright")
+check(says("You can change these in Options > AddOns > AutoRunSteer."), "it says where to change them")
 check(intro.Hold:GetText():find("0.5 seconds", 1, true), "it gives the hold time")
 check(intro.Done.point[1] == "BOTTOM" and intro.Done.point[2] == 0, "Done sits on its own row, centred at the bottom")
 check(intro.StickControl:OnSmartNavClick() and AutoRunSteerDB.leftStick == true and intro.StickDropdown.text == "Left stick"
 	and intro.Sticks:GetText() == "Steer with left stick. Orbit camera with right stick.", "A on the dropdown picks the left stick, and the line follows")
 check(panel.StickDropdown.text == "Left stick", "...and the options page shows it")
+check(intro.AlternativeLine:GetText():find("right stick orbits the camera", 1, true), "the alternative line follows the stick too")
 intro.StickDropdown:OpenMenu()
 check(AutoRunSteerDB.leftStick == false and not intro.StickDropdown.menuOpen, "a click picks the other stick without opening a menu")
-slash("leftstick on")
+slash("stick 2")
 check(intro.StickDropdown.text == "Left stick" and intro.Sticks:GetText():find("Steer with left stick", 1, true), "a change elsewhere shows in the window")
-slash("leftstick off")
+slash("stick 1")
+check(intro.SchemeControl:OnSmartNavClick() and AutoRunSteerDB.scheme == "alternative" and intro.SchemeDropdown.text == "Alternative"
+	and intro.AlternativeLine.font == "GameFontHighlightSmall" and intro.DefaultLine.font == "GameFontDisableSmall"
+	and intro.Sticks:GetText() == "Steer with right stick. Orbit camera with left stick.",
+	"A on it picks Alternative: its line bright, and the stick line follows")
+check(panel.SchemeDropdown.text == "Alternative", "...and the options page shows it")
+intro.SchemeDropdown:OpenMenu()
+check(AutoRunSteerDB.scheme == "default" and not intro.SchemeDropdown.menuOpen and intro.DefaultLine.font == "GameFontHighlightSmall",
+	"a click picks the other scheme without opening a menu")
 intro.Done:Click()
-check(not intro:IsShown() and AutoRunSteerDB.introSeen == true and not focused(intro) and focus.hides == 1,
-	"Done closes it, leaves the controller UI, and it counts as seen")
+check(not intro:IsShown() and AutoRunSteerDB.introSeen == 2 and not focused(intro) and focus.hides == 1,
+	"Done closes it, leaves the controller UI, and it counts as seen (this revision: 2)")
 broadcast("PLAYER_ENTERING_WORLD", true, false)
 advance(4)
 check(not intro:IsShown(), "seen: the next login doesn't show it")
+-- A 1.5 player closed the old introduction (saved as true): this one, with the control scheme, shows
+-- once at the next login.
+AutoRunSteerDB.introSeen = true
+broadcast("PLAYER_ENTERING_WORLD", false, true)
+advance(4)
+check(not intro:IsShown(), "seen in 1.5: a /reload doesn't show the new one")
+broadcast("PLAYER_ENTERING_WORLD", true, false)
+advance(4)
+check(intro:IsShown(), "...the next login does")
+intro.Done:Click()
+check(AutoRunSteerDB.introSeen == 2, "...closed: this revision seen")
+broadcast("PLAYER_ENTERING_WORLD", true, false)
+advance(4)
+check(not intro:IsShown(), "...and not again")
 -- From the options page.
 panel.IntroButton:Click()
 check(intro:IsShown() and focused(intro), "the options page's button shows it again")
 intro:Hide() -- B: the controller UI closes the popup
-check(not focused(intro) and AutoRunSteerDB.introSeen == true, "B closes it")
+check(not focused(intro) and AutoRunSteerDB.introSeen == 2, "B closes it")
 slash("intro")
 check(intro:IsShown(), "/autorunsteer intro shows it")
 intro.Close:Click()
@@ -1074,17 +1347,17 @@ interfaceStyle = 1
 -- The left stick not available here: its button off, and a note.
 flags.GamePadTankTurnSpeed = nil; relogin()
 ns.ShowIntro()
-slash("leftstick on")
+slash("stick 2")
 check(intro.LeftNote:GetText():find("isn't available", 1, true) and intro.Sticks:GetText():find("Steer with right stick", 1, true),
 	"no left stick: a note, and the line says the right stick steers")
 intro:Hide()
 flags.GamePadTankTurnSpeed = {}; relogin()
 ns.ShowIntro()
 check(intro.LeftNote:GetText() == "" and intro.Sticks:GetText():find("Steer with left stick", 1, true), "left stick available again")
-slash("leftstick off")
+slash("stick 1")
 intro:Hide()
 panel:OnDefault()
-check(AutoRunSteerDB.introSeen == true, "Defaults don't bring the introduction back")
+check(AutoRunSteerDB.introSeen == 2, "Defaults don't bring the introduction back")
 setLayoutApi(false); relogin()
 
 check(pad.blocked == 0, "nothing the addon asked of the game was blocked, all suite long")

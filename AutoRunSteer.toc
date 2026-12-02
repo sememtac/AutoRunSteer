@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: AutoRunSteer
-## Notes: Hold the autorun button to steer the autorun with one stick and look around with the other.
+## Notes: Hold the autorun button to steer the autorun with the camera stick, or one-handed with the left stick.
 ## Author: Catmemes
 ## Version: @project-version@
 ## SavedVariables: AutoRunSteerDB
