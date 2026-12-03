@@ -38,4 +38,4 @@ MIT.
 
 - Icon: `Icon.tga` (128x128, in-game), made from the user's "Armored boot with golden arrow" art.
 - Screenshots: `media/listing/02-introduction.png` (the introduction, 1068x705, 0.6 MB; the description's top image),
-  `media/listing/01-options-page.png` (the options page, 1224x1087, 0.6 MB)
+  `media/listing/01-options-page.png` (the options page, 1209x1078, 1.5 MB)
