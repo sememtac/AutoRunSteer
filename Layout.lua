@@ -1,9 +1,11 @@
--- Layout: the controller layout for the alternative control scheme's steering. While steering, the
--- steering stick (the movement stick's own, or the camera stick's) turns the character with
--- left/right and aims the camera with up/down, the other stick swings the camera around, and
--- nothing moves you forward or back. An addon's layout is saved (WTF\GamePadConfig_AddOns.json) and loaded on top of the game's, so the
--- game closing mid-steer would leave the steering layout in: its comment marks it as this addon's,
--- to undo at the next login. This file prints nothing; AutoRunSteer.lua says what happened.
+-- Layout: the controller layout while steering. For the alternative control scheme, the steering
+-- stick (the movement stick's own, or the camera stick's) turns the character with left/right and
+-- aims the camera with up/down, the other stick swings the camera around, and nothing moves you
+-- forward or back. For the default scheme's "Ignore Left Stick Forward", the game's layout with the
+-- movement stick's forward ignored. An addon's layout is saved (WTF\GamePadConfig_AddOns.json) and
+-- loaded on top of the game's, so the game closing mid-steer would leave the steering layout in: its
+-- comment marks it as this addon's, to undo at the next login. This file prints nothing;
+-- AutoRunSteer.lua says what happened.
 local _, ns = ...;
 
 local ALL_DEVICES = {}; -- the layout's config ID: no vendor or product, so every controller
@@ -12,6 +14,17 @@ local SIGNATURE = "AutoRunSteer: sticks set for steering, undone when the steeri
 -- with a touchpad only while it's touched). While steering, the movement stick's up/down reads one:
 -- no stick moves you forward or back, so the run only ends with autorun again.
 local NO_AXIS_X, NO_AXIS_Y = "PStickX", "PStickY";
+-- Ignoring forward: the movement stick's up/down axis is shifted down and halved (forward 0, at rest
+-- -0.5, back -1), and the sticks reading it get an up/down deadzone over that half, so forward and
+-- rest read nothing and back reads once pulled past 2 * FORWARD_DEADZONE_Y - 1 (about a third).
+-- Their left/right deadzone is raised to the game's usual 0.25: the shifted up/down would otherwise
+-- always clear the stick's round deadzone, and a drifting stick would strafe.
+local FORWARD_SHIFT, FORWARD_SCALE = -1, 0.5;
+local FORWARD_DEADZONE_Y, FORWARD_DEADZONE_X = 0.65, 0.25;
+-- The game's layout for each controller reads the sticks' raw up/down axes upside down and flips them
+-- (shift 0, scale -1), and a layout that gives an axis a shift or scale replaces that one: so the
+-- filter goes on top of the controller's flip, unless the layout sets its own.
+local CONTROLLER_SHIFT, CONTROLLER_SCALE = 0, -1;
 -- The game's own layout for every controller (as WTF\GamePadConfig_Default.json lists it, game
 -- version 1.60.1). GetConfig only gives layouts saved in files, so unless the player has one this is
 -- the layout in use. The steering layout carries all of it, triggers included, in case it replaces
@@ -37,7 +50,7 @@ local GAME_LAYOUT = {
 	},
 };
 
-local current = nil; -- the stick ("left" or "right") the steering layout in use is for
+local current = nil; -- the steering layout in use: "left" or "right" (its steering stick), or "noforward"
 local currentAim = nil; -- whether it aims the camera with that stick yet
 local currentMenu = nil; -- whether it leaves the camera stick to one of Blizzard's menus
 local original = nil; -- the saved layout from before the steering one
@@ -67,17 +80,53 @@ local function FindStick(layout, stick)
 	end
 end
 
--- A copy of a layout for steering, marked as this addon's. The steering stick (the movement stick's
--- axes, or the camera stick's) turns you with left/right and, once `aim`, aims the camera with
--- up/down (before that the camera keeps its own up/down); the other stick's left/right swings the
--- camera around; nothing moves you forward or back. With `menu` (one of Blizzard's menus reads the
--- camera stick, and the game lets nothing else move the camera meanwhile), the camera stick keeps its
--- own axes for the menu: the left stick steers on if it's the steering stick, and otherwise does
--- nothing. Each virtual stick keeps its own deadzones (the camera's larger up/down one stops a
--- slight wobble while turning from tilting the view).
-local function SteeringLayout(layout, leftStick, aim, menu)
+local function FindAxis(layout, axis)
+	for _, config in ipairs(layout.axisConfigs) do
+		if config.axis == axis then
+			return config;
+		end
+	end
+end
+
+-- The movement stick's forward ignored, back kept (see FORWARD_*), on top of the shift and scale the
+-- layout gives that axis, or the controller's (so it's the player's own forward that's ignored).
+local function IgnoreForward(layout, axisName)
+	local axis = FindAxis(layout, axisName);
+	if not axis then
+		axis = { axis = axisName };
+		table.insert(layout.axisConfigs, axis);
+	end
+	local shift, scale = axis.shift or CONTROLLER_SHIFT, axis.scale or CONTROLLER_SCALE;
+	if scale == 0 then
+		return; -- (an axis scaled to nothing has no forward to ignore)
+	end
+	axis.shift, axis.scale = shift + FORWARD_SHIFT / scale, scale * FORWARD_SCALE;
+	for _, stick in ipairs(layout.stickConfigs) do
+		if stick.axisY == axisName then
+			stick.deadzoneY = math.max(stick.deadzoneY or 0, FORWARD_DEADZONE_Y);
+			stick.deadzoneX = math.max(stick.deadzoneX or 0, FORWARD_DEADZONE_X);
+		end
+	end
+end
+
+-- A copy of a layout for steering, marked as this addon's. "noforward": the movement stick's forward
+-- ignored. "left"/"right": the steering stick (the movement stick's axes, or the camera stick's) turns
+-- you with left/right and, once `aim`, aims the camera with up/down (before that the camera keeps its
+-- own up/down); the other stick's left/right swings the camera around; nothing moves you forward or
+-- back. With `menu` (one of Blizzard's menus reads the camera stick, and the game lets nothing else
+-- move the camera meanwhile), the camera stick keeps its own axes for the menu: the left stick steers
+-- on if it's the steering stick, and otherwise does nothing. Each virtual stick keeps its own
+-- deadzones (the camera's larger up/down one stops a slight wobble while turning from tilting the
+-- view).
+local function SteeringLayout(layout, kind, aim, menu)
 	local copy = CopyTable(layout);
 	local movement, camera = FindStick(copy, "Movement"), FindStick(copy, "Camera");
+	copy.comment = SIGNATURE;
+	if kind == "noforward" then
+		IgnoreForward(copy, movement.axisY);
+		return copy;
+	end
+	local leftStick = kind == "left";
 	local steerX, steerY, orbitX = camera.axisX, camera.axisY, movement.axisX;
 	if leftStick then
 		steerX, steerY, orbitX = movement.axisX, movement.axisY, camera.axisX;
@@ -93,7 +142,6 @@ local function SteeringLayout(layout, leftStick, aim, menu)
 			camera.axisY = steerY;
 		end
 	end
-	copy.comment = SIGNATURE;
 	return copy;
 end
 
@@ -128,29 +176,30 @@ function Layout.CanChange()
 	return FindStick(layout, "Movement") ~= nil and FindStick(layout, "Camera") ~= nil;
 end
 
--- Puts the steering layout for a stick ("left" or "right") in, aiming the camera with it or not
--- yet, leaving the camera stick to a menu or not; or takes it out (nil). False if the game refused
--- it; the layout is out then. The game refuses these calls in combat (and reports each one to the
--- player), so in combat it isn't asked: false.
-function Layout.Set(stick, aim, menu)
-	-- (No layout has no aim or menu: nil, as they are then, so asking for none again changes nothing.)
-	if stick then
+-- Puts a steering layout in: the alternative scheme's for a stick ("left" or "right"), aiming the
+-- camera with it or not yet, leaving the camera stick to a menu or not; or "noforward"; or takes it
+-- out (nil). False if the game refused it; the layout is out then. The game refuses these calls in
+-- combat (and reports each one to the player), so in combat it isn't asked: false.
+function Layout.Set(kind, aim, menu)
+	-- (Only the alternative scheme's layouts aim or leave the camera stick to a menu: nil otherwise,
+	-- as they are with no layout, so asking for the same again changes nothing.)
+	if kind == "left" or kind == "right" then
 		aim, menu = aim ~= false, menu and true or false;
 	else
 		aim, menu = nil, nil;
 	end
-	if stick == current and aim == currentAim and menu == currentMenu then
+	if kind == current and aim == currentAim and menu == currentMenu then
 		return true;
 	elseif InCombatLockdown() then
 		return false;
 	end
-	if stick then
-		-- (Switching sticks mid-steer starts from the layout from before steering, not the steering one.)
+	if kind then
+		-- (Switching layouts mid-steer starts from the layout from before steering, not the steering one.)
 		local before = original;
 		if not current then
 			before = GetLayout();
 		end
-		local wanted = SteeringLayout(before or GAME_LAYOUT, stick == "left", aim, menu);
+		local wanted = SteeringLayout(before or GAME_LAYOUT, kind, aim, menu);
 		local ok = pcall(C_GamePad.SetConfig, wanted);
 		ApplyLayouts();
 		local now = GetLayout();
@@ -166,11 +215,11 @@ function Layout.Set(stick, aim, menu)
 		RemoveLayout(original);
 		original = nil;
 	end
-	current, currentAim, currentMenu = stick, aim, menu;
+	current, currentAim, currentMenu = kind, aim, menu;
 	return true;
 end
 
--- The stick the steering layout in use is for, or nil.
+-- The steering layout in use ("left", "right" or "noforward"), or nil.
 function Layout.Current()
 	return current;
 end

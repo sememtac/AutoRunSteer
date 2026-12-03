@@ -20,6 +20,7 @@ local COMMANDS = {
 	{ "/autorunsteer hold 0.8", "Hold time, 0.2 to 2 seconds" },
 	{ "/autorunsteer stick 1/2", "Steering stick: 1 = right, 2 = left" },
 	{ "/autorunsteer scheme 1/2", "Control scheme: 1 = Default, 2 = Alternative" },
+	{ "/autorunsteer ignoreforward 0/1", "Ignore Left Stick Forward: 0 = off, 1 = on" },
 	{ "/autorunsteer turnspeed 2", "Turn speed, 0.1 to 20" },
 	{ "/autorunsteer systemtext 0/1", "Display System Text: 0 = off, 1 = on" },
 	{ "/autorunsteer intro", "Show the introduction" },
@@ -50,6 +51,11 @@ local function Refresh()
 	panel.SchemeDropdown:GenerateMenu();
 	panel.StickNote:SetText(ns.CanSteerWithLeftStick() and "" or "The left stick isn't available on this client.");
 	ns.ShowSchemeLines(panel.DefaultLine, panel.AlternativeLine);
+	-- Ignore Left Stick Forward is the Default scheme's: greyed out with Alternative picked. (The
+	-- controller's D-pad still passes over it.)
+	local default = ns.Setting("scheme") ~= ns.ALTERNATIVE_SCHEME;
+	panel.Checks.ignoreForward:SetEnabled(default);
+	panel.Checks.ignoreForward.Label:SetFontObject(default and "GameFontHighlight" or "GameFontDisable");
 end
 
 -- Blizzard's controller navigation lists a window's buttons when the window opens, and again only
@@ -205,7 +211,7 @@ local function Create()
 			ns.SetOption(key, self:GetChecked() and true or false);
 		end);
 		Describe(check, tooltip);
-		Text(text, "GameFontHighlight", x + 34, top - 6);
+		check.Label = Text(text, "GameFontHighlight", x + 34, top - 6);
 		frame.Checks[key] = check;
 		return check;
 	end
@@ -253,15 +259,19 @@ local function Create()
 	local schemeControl = ns.CreateSchemeDropdown(frame);
 	schemeControl:SetPoint("TOPLEFT", x + 172, schemeY + 6);
 	Describe(schemeControl.Dropdown, "Default: your controls stay the game's, so the left stick still moves you: pushing it "
-		.. "forward or back, or clicking it, disengages autorun. Alternative: the steering stick turns you and aims the camera, the other "
-		.. "stick orbits the camera, and only autorun again (the left stick click) disengages it; in combat you steer the "
-		.. "default way (/autorunsteer scheme 1/2).");
+		.. "forward or back, or clicking it, disengages autorun. Alternative: the steering stick turns you and aims the "
+		.. "camera, the other stick orbits the camera, and only autorun again (the left stick click) disengages it; in "
+		.. "combat you steer the default way (/autorunsteer scheme 1/2).");
 	frame.SchemeDropdown = schemeControl.Dropdown;
 	frame.DefaultLine = Text("", "GameFontHighlightSmall", x + 4, Row(16));
 	frame.AlternativeLine = Text("", "GameFontDisableSmall", x + 4, Row(26));
+	local ignoreForward = Check("ignoreForward", "Ignore Left Stick Forward (Default scheme)", "Pushing the left stick "
+		.. "forward doesn't end a steered run; pulling it back about a third still does. Not in combat (/autorunsteer "
+		.. "ignoreforward 0/1)");
 	local speed = Slider("tankTurnSpeed", "Turn speed", "How fast you turn while steering, with either stick (/autorunsteer turnspeed).",
 		TURN_SPEED, function(speed) return ("%.1f"):format(speed); end);
-	local systemText = Check("systemText", "Display System Text", "Display AutoRunSteer's system messages (/autorunsteer systemtext 0/1)");
+	local systemText = Check("systemText", "Display System Text",
+		"Display AutoRunSteer's system messages (/autorunsteer systemtext 0/1)");
 	local introY = Row(40) - 6;
 	local intro = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate");
 	intro:SetSize(200, 26);
@@ -279,8 +289,8 @@ local function Create()
 		Text(command[1], "GameFontNormalSmall", x + 4, top);
 		Text(command[2], "GameFontHighlightSmall", x + 190, top);
 	end
-	frame.NavRows = { { enable }, { hold.Back, hold.Forward }, { stickControl }, { schemeControl }, { speed.Back, speed.Forward },
-		{ systemText }, { intro } };
+	frame.NavRows = { { enable }, { hold.Back, hold.Forward }, { stickControl }, { schemeControl }, { ignoreForward },
+		{ speed.Back, speed.Forward }, { systemText }, { intro } };
 
 	WatchNavigation(frame);
 

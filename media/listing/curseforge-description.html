@@ -15,7 +15,7 @@
 
 <h3>Pick your control scheme</h3>
 <ul>
-<li><strong>Default</strong> (as in 1.4): your controls stay the game's, so pressing the left stick forward or back, or clicking it, disengages autorun.</li>
+<li><strong>Default</strong> (as in 1.4): your controls stay the game's, so pressing the left stick forward or back, or clicking it, disengages autorun. Turn on <strong>Ignore Left Stick Forward</strong> and a forward push no longer ends a steered run; pulling back still does (not in combat).</li>
 <li><strong>Alternative</strong> (as in 1.5): only autorun again (pressing the left stick down) disengages autorun. The steering stick turns you and aims the camera, and the other stick orbits the camera. While the radial menu or a flyout is up, the right stick picks in it and nothing ends the run; in combat you steer the Default way.</li>
 </ul>
 <p>The first time you log in, a short introduction explains it all and lets you pick the steering stick and the control scheme.</p>
@@ -28,6 +28,7 @@
 <li><code>/autorunsteer hold 0.8</code> changes the hold time (0.2–2 seconds).</li>
 <li><code>/autorunsteer stick 1</code> or <code>2</code> picks the steering stick: 1 = right, 2 = left.</li>
 <li><code>/autorunsteer scheme 1</code> or <code>2</code> picks the control scheme: 1 = Default, 2 = Alternative.</li>
+<li><code>/autorunsteer ignoreforward 0</code> or <code>1</code> turns Ignore Left Stick Forward off or on.</li>
 <li><code>/autorunsteer systemtext 0</code> or <code>1</code> turns AutoRunSteer's own chat messages off or on.</li>
 <li><code>/autorunsteer turnspeed 2</code> sets how fast you turn (0.1–20, default 1).</li>
 <li><code>/autorunsteer intro</code> shows the introduction, and <code>/autorunsteer status</code> shows the current state.</li>
@@ -35,7 +36,7 @@
 
 <h3>Good to know</h3>
 <ul>
-<li>It never changes your saved settings. While you steer it temporarily changes a few of the game's gamepad settings (Turn Player with Camera, tank turning, turn speed), and the Alternative scheme also the controller layout, and they go back the moment steering ends. If the game closes while you steer, the addon puts your controller layout back at your next login.</li>
+<li>It never changes your saved settings. While you steer it temporarily changes a few of the game's gamepad settings (Turn Player with Camera, Follow Camera, tank turning, turn speed), and the Alternative scheme also the controller layout, and they go back the moment steering ends. If the game closes while you steer, the addon puts your controller layout back at your next login.</li>
 <li>Since 1.5, the camera stick no longer turns you while you cast: AutoRunSteer is about autorun only.</li>
 </ul>
 

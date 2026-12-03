@@ -1,5 +1,17 @@
 # AutoRunSteer
 
+## v1.6.1
+
+- New, off by default: Ignore Left Stick Forward, in Options → AddOns → AutoRunSteer
+  (`/autorunsteer ignoreforward 0` or `1`). With the Default scheme, pushing the left stick forward
+  no longer ends a steered run, and a slight push no longer slows it to a walk; pulling it back about
+  a third still stops it. It works through a controller layout while you steer, so not in combat:
+  the game doesn't let addons change the layout then. In Options it's greyed out while the
+  Alternative scheme is picked.
+- While you steer tank-style (with the left stick, or the Alternative scheme), the game's Follow
+  Camera is held off, so the camera you look around with doesn't swing back behind you. Your setting
+  is back the moment steering ends.
+
 ## v1.6.0
 
 - New: a control scheme option, in the introduction and in Options → AddOns → AutoRunSteer
