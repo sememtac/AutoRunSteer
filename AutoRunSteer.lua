@@ -5,8 +5,9 @@
 -- - Default: the controller layout stays the game's. The camera stick steers through "Turn Player
 --   with Camera" (held at "always"); or, if picked, the left stick turns the character like a tank
 --   (the game's tank-turn setting) and the camera stick only moves the camera. The left stick still
---   moves you, so pushing it forward or back ends the run - unless "Ignore Left Stick Forward" is on:
---   then a layout (Layout.lua) ignores its forward while steering, out of combat.
+--   moves you, so pushing it forward or back ends the run - unless "Ignore Left Stick Forward" is on
+--   for the stick that steers: then a layout (Layout.lua) ignores its forward while steering, out of
+--   combat.
 -- - Alternative: the controller layout (Layout.lua) puts the sticks for steering: the steering
 --   stick tank-turns and aims the camera up and down, the other stick swings the camera around, and
 --   neither moves you, so only autorun again ends the run. While one of Blizzard's menus reads the
@@ -44,10 +45,13 @@ local LEFT_STICK_UNAVAILABLE = "can't override " .. TANK_TURN_CVAR
 local ALTERNATIVE_UNAVAILABLE = "can't change the controller layout on this client, so the alternative control scheme "
 	.. "steers the default way.";
 local DEFAULT_SCHEME, ALTERNATIVE_SCHEME = "default", "alternative";
+-- "Ignore Left Stick Forward": off, while the left stick steers, or whichever stick steers. (Off is
+-- false, as 1.6.1 saved it: 1.6.1 reads any other value as on.)
+local IGNORE_FORWARD_OFF, IGNORE_FORWARD_LEFT, IGNORE_FORWARD_BOTH = false, "left", "both";
 local MIN_HOLD_TIME, MAX_HOLD_TIME = 0.2, 2;
 -- The saved settings and their values when unset.
 local DEFAULTS = { enabled = true, holdTime = 0.5, leftStick = false, tankTurnSpeed = 1, scheme = DEFAULT_SCHEME,
-	ignoreForward = false, systemText = false };
+	ignoreForward = IGNORE_FORWARD_OFF, systemText = false };
 local RUMBLE_INTENSITY, RUMBLE_TIME = 0.5, 0.15;
 -- A press that started moving this soon after an autorun hook belongs to that hook.
 local HOOK_TO_MOVE_WINDOW = 0.3;
@@ -130,9 +134,13 @@ local function SteersWithAlternative()
 end
 
 -- "Ignore Left Stick Forward", for steering the default way (the alternative scheme's layout takes
--- forward away anyway), through the controller layout.
+-- forward away anyway), through the controller layout: while the left stick steers, or whichever
+-- stick steers if the player picked both. (With the camera stick steering, the left stick is the one
+-- you move with, and a steer only ends once you stop: after the run, its forward stays ignored while
+-- you strafe or back up.)
 local function IgnoresForward()
-	return Setting("ignoreForward") and canChangeLayout;
+	local ignore = Setting("ignoreForward");
+	return canChangeLayout and (ignore == IGNORE_FORWARD_BOTH or (ignore == IGNORE_FORWARD_LEFT and SteersWithLeftStick()));
 end
 
 -- Whether steering wants a controller layout (out of combat): the alternative scheme's, or one that
@@ -388,6 +396,10 @@ frame:SetScript("OnEvent", function(self, event, ...)
 		if ... == ADDON_NAME then
 			AutoRunSteerDB = AutoRunSteerDB or { enabled = true };
 			AutoRunSteerDB.castTurn, AutoRunSteerDB.debug = nil, nil; -- (turning while casting and debug output went in 1.5)
+			-- (1.6.1's Ignore Left Stick Forward was on or off: on is "left stick only" now.)
+			if AutoRunSteerDB.ignoreForward == true then
+				AutoRunSteerDB.ignoreForward = IGNORE_FORWARD_LEFT;
+			end
 		end
 	elseif event == "PLAYER_LOGIN" then
 		inCombat = InCombatLockdown();
@@ -474,6 +486,8 @@ ns.Setting, ns.SetOption, ns.ResetOptions = Setting, SetOption, ResetOptions;
 ns.CanSteerWithLeftStick, ns.SteersWithLeftStick, ns.SteersWithAlternative = CanSteerWithLeftStick, SteersWithLeftStick,
 	SteersWithAlternative;
 ns.DEFAULT_SCHEME, ns.ALTERNATIVE_SCHEME, ns.DescribeScheme = DEFAULT_SCHEME, ALTERNATIVE_SCHEME, DescribeScheme;
+ns.IGNORE_FORWARD_OFF, ns.IGNORE_FORWARD_LEFT, ns.IGNORE_FORWARD_BOTH = IGNORE_FORWARD_OFF, IGNORE_FORWARD_LEFT,
+	IGNORE_FORWARD_BOTH;
 
 local function SteeringStickName()
 	return SteersWithLeftStick() and "left stick" or "camera stick";
@@ -490,8 +504,8 @@ local function ToggleValue(msg, word, key)
 	end
 end
 
--- The commands that pick a setting's value by number ("stick 2"; the bare word picks the other
--- one), and how each answers.
+-- The commands that pick a setting's value by number ("stick 2"; the bare word picks the next one),
+-- and how each answers.
 local CHOICES = {
 	stick = { key = "leftStick", values = { [1] = false, [2] = true }, usage = "stick 1 (right) or 2 (left)",
 		Answer = function(leftStick)
@@ -508,10 +522,17 @@ local CHOICES = {
 		Answer = function(scheme)
 			Print("control scheme - " .. DescribeScheme(scheme));
 		end },
-	ignoreforward = { key = "ignoreForward", values = { [0] = false, [1] = true }, usage = "ignoreforward 0 (off) or 1 (on)",
-		Answer = function(on)
-			Print(on and "pushing the left stick forward doesn't end a steered run (Default scheme, not in combat)."
-				or "pushing the left stick forward ends a steered run again.");
+	ignoreforward = { key = "ignoreForward", values = { [0] = IGNORE_FORWARD_OFF, [1] = IGNORE_FORWARD_LEFT, [2] = IGNORE_FORWARD_BOTH },
+		usage = "ignoreforward 0 (off), 1 (left stick only) or 2 (both sticks)",
+		Answer = function(ignore)
+			if ignore == IGNORE_FORWARD_LEFT then
+				Print("while the left stick steers (Default scheme, not in combat), pushing it forward doesn't end the run.");
+			elseif ignore == IGNORE_FORWARD_BOTH then
+				Print("whichever stick steers (Default scheme, not in combat), pushing the left stick forward doesn't end the run "
+					.. "(with the camera stick steering, forward works again once you stop moving).");
+			else
+				Print("pushing the left stick forward ends a steered run again.");
+			end
 		end },
 	systemtext = { key = "systemText", values = { [0] = false, [1] = true }, usage = "systemtext 0 (off) or 1 (on)",
 		Answer = function(on)
@@ -520,18 +541,22 @@ local CHOICES = {
 		end },
 };
 
--- The value a choice command asks for: its number's, or the other one for the bare word; nil if the
--- number isn't one of its.
+-- The value a choice command asks for: its number's, or the next one for the bare word (after the
+-- last, the first); nil if the number isn't one of its.
 local function ChoiceValue(choice, arg)
 	if arg ~= "" then
 		return choice.values[tonumber(arg)];
 	end
-	local current = Setting(choice.key);
-	for _, value in pairs(choice.values) do
-		if value ~= current then
-			return value;
-		end
+	local first = choice.values[0] == nil and 1 or 0; -- (numbered from 0 or from 1)
+	local number = first;
+	while choice.values[number] ~= nil and choice.values[number] ~= Setting(choice.key) do
+		number = number + 1;
 	end
+	local next = choice.values[number + 1];
+	if next == nil then
+		return choice.values[first];
+	end
+	return next;
 end
 
 local function PrintStatus()

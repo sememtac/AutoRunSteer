@@ -212,6 +212,10 @@ local function newFrame(kind, parent, template)
 		f.IncrementButton:SetScript("OnClick", function() dropdown:Increment() end)
 		f.DecrementButton = newFrame("Button", f)
 		f.DecrementButton:SetScript("OnClick", function() dropdown:Decrement() end)
+		-- (DropdownWithSteppersMixin: greys out the dropdown and its steppers; the frame itself has no
+		-- IsEnabled, so the controller's A still reaches it.)
+		function f:SetEnabled(v) dropdown:SetEnabled(v); self.IncrementButton:SetEnabled(v); self.DecrementButton:SetEnabled(v) end
+		f.IsEnabled = nil
 	end
 	if template == "MinimalSliderWithSteppersTemplate" then
 		-- Blizzard's slider with < > arrows (MinimalSlider.lua): Init sets the range, the step ((max - min) /
@@ -484,6 +488,14 @@ check(not lastPrint():find("castTurn", 1, true) and not lastPrint():find("castin
 AutoRunSteerDB.castTurn = true
 fire("ADDON_LOADED", "AutoRunSteer")
 check(AutoRunSteerDB.castTurn == nil, "the old cast setting is cleared")
+-- 1.6.1's Ignore Left Stick Forward was on or off: on is "left stick only" now, off stays off.
+AutoRunSteerDB.ignoreForward = true
+fire("ADDON_LOADED", "AutoRunSteer")
+check(AutoRunSteerDB.ignoreForward == "left", "1.6.1's Ignore Left Stick Forward on: left stick only")
+AutoRunSteerDB.ignoreForward = false
+fire("ADDON_LOADED", "AutoRunSteer")
+check(AutoRunSteerDB.ignoreForward == false and ns.Setting("ignoreForward") == false, "...off: still off")
+AutoRunSteerDB.ignoreForward = nil
 check(saved.GamePadTurnWithCamera == "0", "saved value never touched")
 fire("PLAYER_LOGOUT")
 check(eff() == "0", "logout: nothing left set")
@@ -633,11 +645,22 @@ check(AutoRunSteerDB.scheme == "default", "scheme alternative / scheme default")
 -- A number a choice command doesn't have: it says which it takes, and changes nothing.
 for _, case in ipairs({ { "scheme 3", "scheme", "scheme 1 (Default) or 2 (Alternative)" },
 	{ "stick 0", "leftStick", "stick 1 (right) or 2 (left)" }, { "systemtext 2", "systemText", "systemtext 0 (off) or 1 (on)" },
-	{ "stick left", "leftStick", "stick 1 (right) or 2 (left)" }, { "ignoreforward 2", "ignoreForward", "ignoreforward 0 (off) or 1 (on)" } }) do
+	{ "stick left", "leftStick", "stick 1 (right) or 2 (left)" },
+	{ "ignoreforward 3", "ignoreForward", "ignoreforward 0 (off), 1 (left stick only) or 2 (both sticks)" } }) do
 	local before = AutoRunSteerDB[case[2]]
 	slash(case[1])
 	check(AutoRunSteerDB[case[2]] == before and lastPrint():find("use /autorunsteer " .. case[3] .. ".", 1, true),
 		"/autorunsteer " .. case[1] .. ": says which it takes: " .. lastPrint())
+end
+-- Ignore Left Stick Forward has three: the bare word steps through them, back to off after both.
+do
+	local steps = {}
+	for _, answer in ipairs({ "while the left stick steers", "whichever stick steers", "ends a steered run again" }) do
+		slash("ignoreforward")
+		steps[#steps + 1] = tostring(ns.Setting("ignoreForward")) .. (lastPrint():find(answer, 1, true) and "" or "?")
+	end
+	check(table.concat(steps, " ") == "left both false", "/autorunsteer ignoreforward steps through its three, saying so: "
+		.. table.concat(steps, " "))
 end
 slash("status")
 check(lastPrint():find("scheme=default", 1, true), "status shows the scheme")
@@ -654,11 +677,12 @@ check(panel and panel.OnRefresh and panel.OnDefault, "canvas page with refresh a
 check(panel.scripts.OnShow == nil and panel.scripts.OnHide == nil, "page has no OnShow / OnHide")
 local checks, sliders, stickDropdown = panel.Checks, panel.Sliders, panel.StickDropdown
 local function shown(key) return sliders[key].Labels[MinimalSliderWithSteppersMixin.Label.Right]:GetText() end
-check(checks.enabled and checks.castTurn == nil and checks.leftStick == nil and stickDropdown and panel.SchemeDropdown and sliders.holdTime
-	and sliders.tankTurnSpeed, "page has the enabled checkbox, the steering stick and control scheme dropdowns and the hold time / turn speed sliders (no casting)")
+check(checks.enabled and checks.castTurn == nil and checks.leftStick == nil and checks.ignoreForward == nil and stickDropdown
+	and panel.SchemeDropdown and panel.IgnoreForwardControl and sliders.holdTime and sliders.tankTurnSpeed,
+	"page has the enabled checkbox, the steering stick, control scheme and Ignore Left Stick Forward dropdowns and the hold "
+	.. "time / turn speed sliders (no casting)")
 panel:OnRefresh()
-check(checks.enabled:GetChecked() == true and checks.systemText:GetChecked() == true and checks.ignoreForward:GetChecked() == false,
-	"checkboxes show the settings (Ignore Left Stick Forward off by default)")
+check(checks.enabled:GetChecked() == true and checks.systemText:GetChecked() == true, "checkboxes show the settings")
 checks.systemText:Click()
 check(AutoRunSteerDB.systemText == false, "Display System Text: unticking it turns it off")
 checks.systemText:Click()
@@ -685,13 +709,37 @@ check(panel.AlternativeLine:GetText():find("not available", 1, true) and not las
 schemeDropdown:OpenMenu()
 check(AutoRunSteerDB.scheme == "default" and schemeDropdown.text == "Default" and not schemeDropdown.menuOpen
 	and panel.DefaultLine.font == "GameFontHighlightSmall", "a click picks the other scheme without opening a menu")
--- Ignore Left Stick Forward is the Default scheme's: greyed out with Alternative picked, back after.
-check(checks.ignoreForward:IsEnabled() and checks.ignoreForward.Label.font == "GameFontHighlight", "Default: Ignore Left Stick Forward available")
+-- Ignore Left Stick Forward: off (the default), left stick only or both sticks. It's the Default
+-- scheme's: greyed out with Alternative picked, whichever stick is picked otherwise.
+local forwardControl = panel.IgnoreForwardControl
+local forwardDropdown = forwardControl.Dropdown
+check(forwardDropdown.text == "Off" and #forwardDropdown.radios == 3 and forwardDropdown.radios[2].text == "Left stick only"
+	and forwardDropdown.radios[3].text == "Both sticks", "Ignore Left Stick Forward dropdown: off, left stick only or both sticks, showing off")
+local function ignoreForwardUsable(usable)
+	return forwardDropdown:IsEnabled() == usable and forwardControl.IncrementButton:IsEnabled() == usable
+		and panel.IgnoreForwardLabel.font == (usable and "GameFontHighlight" or "GameFontDisable")
+end
+check(ignoreForwardUsable(true), "Default: available, with the right stick picked too (both sticks is a choice)")
+check(forwardControl:OnSmartNavClick() and AutoRunSteerDB.ignoreForward == "left" and forwardDropdown.text == "Left stick only",
+	"A on it: left stick only")
+forwardDropdown:OpenMenu()
+check(AutoRunSteerDB.ignoreForward == "both" and forwardDropdown.text == "Both sticks" and not forwardDropdown.menuOpen,
+	"a click: both sticks, without opening a menu")
+check(forwardControl:OnSmartNavClick() and AutoRunSteerDB.ignoreForward == false and forwardDropdown.text == "Off",
+	"...then off again (saved as false: 1.6.1 reads any other value as on)")
+forwardControl.IncrementButton:Click(); forwardControl.IncrementButton:Click()
+check(AutoRunSteerDB.ignoreForward == "both" and forwardDropdown.text == "Both sticks", "> > steps to both sticks")
+forwardControl.DecrementButton:Click()
+check(AutoRunSteerDB.ignoreForward == "left", "< steps back to left stick only")
 slash("scheme 2")
-check(not checks.ignoreForward:IsEnabled() and checks.ignoreForward.Label.font == "GameFontDisable",
-	"Alternative picked: Ignore Left Stick Forward greyed out")
+check(ignoreForwardUsable(false), "Alternative picked: greyed out, its steppers too")
+check(forwardControl:OnSmartNavClick() and AutoRunSteerDB.ignoreForward == "left", "...A on it changes nothing")
+forwardDropdown:OpenMenu()
+check(AutoRunSteerDB.ignoreForward == "left" and not forwardDropdown.menuOpen, "...nor does a click")
 slash("scheme 1")
-check(checks.ignoreForward:IsEnabled() and checks.ignoreForward.Label.font == "GameFontHighlight", "...back with Default")
+check(ignoreForwardUsable(true), "...back with Default")
+slash("ignoreforward 0")
+check(forwardDropdown.text == "Off", "a slash change shows on the page")
 check(stickDropdown.parent:OnSmartNavClick() and AutoRunSteerDB.leftStick == true and stickDropdown.text == "Left stick",
 	"A on the dropdown picks the left stick")
 press(1)
@@ -745,14 +793,14 @@ check(AutoRunSteerDB.holdTime == 0.2, "hold stops at 0.2")
 checks.enabled:Click()
 check(AutoRunSteerDB.enabled == false and temp.GamePadTankTurnSpeed == nil and temp.GamePadTurnWithCamera == nil, "enabled checkbox off mid-steer: overrides cleared")
 -- Defaults.
-AutoRunSteerDB.scheme, AutoRunSteerDB.ignoreForward = "alternative", true
+AutoRunSteerDB.scheme, AutoRunSteerDB.ignoreForward = "alternative", "both"
 panel:OnDefault()
 check(ns.Setting("enabled") == true and ns.Setting("holdTime") == 0.5 and ns.Setting("leftStick") == false
 	and ns.Setting("tankTurnSpeed") == 1 and AutoRunSteerDB.tankTurnSpeed == nil and AutoRunSteerDB.scheme == nil
 	and ns.Setting("scheme") == "default" and ns.Setting("systemText") == false and AutoRunSteerDB.ignoreForward == nil
 	and ns.Setting("ignoreForward") == false, "defaults (unset)")
 check(checks.enabled:GetChecked() and not checks.systemText:GetChecked() and stickDropdown.text == "Right stick" and schemeDropdown.text == "Default"
-	and shown("holdTime") == "0.5 s" and shown("tankTurnSpeed") == "1.0", "page shows the defaults")
+	and forwardDropdown.text == "Off" and shown("holdTime") == "0.5 s" and shown("tankTurnSpeed") == "1.0", "page shows the defaults")
 panel:OnRefresh()
 check(AutoRunSteerDB.tankTurnSpeed == nil and AutoRunSteerDB.holdTime == nil, "showing the settings doesn't save them (the turn speed stays unpicked)")
 AutoRunSteerDB.systemText = true
@@ -769,6 +817,11 @@ schemeDropdown.hooks.OnLeave(schemeDropdown)
 checks.systemText.hooks.OnEnter(checks.systemText)
 check(tooltip.text == "Display AutoRunSteer's system messages (/autorunsteer systemtext 0/1)", "Display System Text tooltip: " .. tostring(tooltip.text))
 checks.systemText.hooks.OnLeave(checks.systemText)
+forwardDropdown.hooks.OnEnter(forwardDropdown)
+check(tooltip.text:find("Left stick only: while the left stick steers.", 1, true) and tooltip.text:find("Both sticks: whichever", 1, true)
+	and tooltip.text:find("Default scheme, not in combat (/autorunsteer ignoreforward 0/1/2).", 1, true),
+	"Ignore Left Stick Forward tooltip: both choices, the scheme and the command")
+forwardDropdown.hooks.OnLeave(forwardDropdown)
 -- The chat commands, listed at the bottom of the page: each one the addon takes, and all of them on
 -- the page (the Settings panel's page is about 600 pixels tall).
 do
@@ -781,10 +834,15 @@ do
 	check(#listed == 9 and lowest > -590, "the page lists the nine chat commands, all on the page (lowest line at " .. lowest .. ")")
 	local settingsBefore = deepCopy(AutoRunSteerDB)
 	for _, command in ipairs(listed) do
-		-- ("stick 1/2": both numbers; a command without one twice, so a flip flips back.)
-		local word, first, second = command:match("^(%a+) (%d)/(%d)$")
+		-- ("stick 1/2": each number; a command without them twice, so a flip flips back.)
+		local word, numbers = command:match("^(%a+) (%d/[%d/]+)$")
+		local runs = { command, command }
+		if word then
+			runs = {}
+			for number in numbers:gmatch("%d") do runs[#runs + 1] = word .. " " .. number end
+		end
 		if command ~= "status" and command ~= "intro" then
-			for _, run in ipairs(word and { word .. " " .. first, word .. " " .. second } or { command, command }) do
+			for _, run in ipairs(runs) do
 				slash(run)
 				check(not lastPrint():find("enabled=", 1, true) and not lastPrint():find("use /autorunsteer", 1, true),
 					"/autorunsteer " .. run .. " is a command the addon takes")
@@ -814,13 +872,13 @@ check(navRefreshes == 1, "page in view: buttons re-listed")
 local holdTime, stickControl, schemeControl = panel.Sliders.holdTime, panel.StickDropdown.parent, panel.SchemeDropdown.parent
 local function jump(control, direction) return navJumps[control] and navJumps[control][direction] end
 check(jump(checks.enabled, "DOWN") == holdTime.Back and jump(holdTime.Back, "DOWN") == stickControl and jump(holdTime.Forward, "DOWN") == stickControl
-	and jump(stickControl, "DOWN") == schemeControl and jump(schemeControl, "DOWN") == checks.ignoreForward
-	and jump(checks.ignoreForward, "DOWN") == turnSpeed.Back
+	and jump(stickControl, "DOWN") == schemeControl and jump(schemeControl, "DOWN") == forwardControl
+	and jump(forwardControl, "DOWN") == turnSpeed.Back
 	and jump(turnSpeed.Back, "DOWN") == checks.systemText and jump(turnSpeed.Forward, "DOWN") == checks.systemText
 	and jump(checks.systemText, "DOWN") == panel.IntroButton,
 	"D-pad down: Enable, hold time, steering stick, control scheme, Ignore Left Stick Forward, turn speed, Display System Text, Show Introduction")
 check(jump(panel.IntroButton, "UP") == checks.systemText and jump(checks.systemText, "UP") == turnSpeed.Back
-	and jump(turnSpeed.Forward, "UP") == checks.ignoreForward and jump(checks.ignoreForward, "UP") == schemeControl
+	and jump(turnSpeed.Forward, "UP") == forwardControl and jump(forwardControl, "UP") == schemeControl
 	and jump(schemeControl, "UP") == stickControl and jump(stickControl, "UP") == holdTime.Back
 	and jump(holdTime.Forward, "UP") == checks.enabled, "D-pad up: the same rows back")
 check(jump(checks.enabled, "UP") == nil and jump(panel.IntroButton, "DOWN") == nil, "above the first row and below the last stay the panel's")
@@ -921,20 +979,30 @@ press(0.6)
 check(tank() == "1" and runThreshold() == "0" and eff() == "0" and stickInUse("Movement").axisY == "LStickY",
 	"Default, left stick: tank turning without ever walking; its up/down still moves you (so it stops the run)")
 stopAll()
--- Ignore Left Stick Forward (the Default scheme's option, off by default): while steering, a layout
--- shifts the left stick's up/down down and halves it, and the sticks reading it get a deadzone over
--- the half (and the game's 0.25 left/right): forward and rest read nothing, back past about a third.
+-- Ignore Left Stick Forward (off by default; the Default scheme's): while steering, a layout shifts
+-- the left stick's up/down down and halves it, and the sticks reading it get a deadzone over the half
+-- (and the game's 0.25 left/right): forward and rest read nothing, back past about a third. "Left
+-- stick only": while the left stick steers; "both sticks": whichever stick steers.
 local function axisInUse(name) for _, a in ipairs(pad.inUse.axisConfigs) do if a.axis == name then return a end end end
 check(AutoRunSteerDB.ignoreForward == nil and ns.Setting("ignoreForward") == false, "Ignore Left Stick Forward is off by default")
 slash("ignoreforward 1")
-check(AutoRunSteerDB.ignoreForward == true and lastPrint():find("doesn't end a steered run", 1, true), "ignoreforward 1: " .. lastPrint())
+check(AutoRunSteerDB.ignoreForward == "left" and lastPrint():find("while the left stick steers", 1, true), "ignoreforward 1: " .. lastPrint())
+-- Left stick only, with the camera stick steering: nothing (the left stick is the one you move with then).
 slash("stick 1")
+press(0.6)
+check(pad.addonLayout == nil and axisInUse("LStickY") == nil and stickInUse("Movement").deadzoneY == 0.05 and eff() == "2"
+	and temp.GamePadTankTurnSpeed == nil and temp.GamePadRunThreshold == nil,
+	"left stick only, the camera stick steering: no filter (the left stick's forward ends the run as usual), the player's run threshold")
+slash("status")
+check(lastPrint():find("ignoreForward=left", 1, true) and lastPrint():find("layout=nil", 1, true), "...status: " .. lastPrint())
+stopAll()
+slash("stick 2")
 press(0.6)
 local lstickY = axisInUse("LStickY")
 check(pad.addonLayout and (pad.addonLayout.comment or ""):find("^AutoRunSteer:") and lstickY and lstickY.shift == 1 and lstickY.scale == -0.5
 	and stickInUse("Movement").deadzoneY == 0.65 and stickInUse("Movement").deadzoneX == 0.25 and stickInUse("Left").deadzoneY == 0.65
 	and stickInUse("Left").deadzoneX == 0.25 and sticks() == "LStickX/LStickY RStickX/RStickY",
-	"on, steering: the left stick's up/down shifted and halved, deadzones over the half; the sticks stay the game's")
+	"left stick only, the left stick steering: its up/down shifted and halved, deadzones over the half; the sticks stay the game's")
 -- What the game does with it: the controller reads the stick's up as negative (its own layout flips
 -- that, scale -1, but ours replaces the flip), then the shift and scale, then the stick's deadzone.
 do
@@ -946,32 +1014,60 @@ do
 	check(read(-1) == 0 and read(-0.5) == 0 and read(0) == 0 and read(0.2) == 0 and read(0.5) < 0 and read(1) == -1,
 		"so pushed forward (all the way or partly) or at rest it reads nothing; pulled back past about a third it reads back")
 end
-check(eff() == "2" and temp.GamePadTankTurnSpeed == nil and runThreshold() == "0",
-	"...the camera stick still steers the Default way, and a nudge never slows the run to a walk (run threshold 0)")
+check(tank() == "1" and eff() == "0" and runThreshold() == "0",
+	"...tank turning, the camera stick free, and a nudge never slows the run to a walk (run threshold 0)")
 slash("status")
-check(lastPrint():find("ignoreForward=true", 1, true) and lastPrint():find("layout=noforward", 1, true), "status shows it: " .. lastPrint())
+check(lastPrint():find("ignoreForward=left", 1, true) and lastPrint():find("layout=noforward", 1, true), "status shows it: " .. lastPrint())
 local filterCalls = pad.sets + pad.deletes + pad.applies
 axisListener.right.func = radial; advance(0.1); axisListener.right.func = nil; advance(0.1)
 check(pad.sets + pad.deletes + pad.applies == filterCalls, "the radial menu up and down changes nothing (the camera stick is the game's)")
 axisListener.left.func = radial; advance(0.1)
-check(pad.addonLayout == nil and eff() == "2", "a UI reading the movement stick: the filter comes out")
+check(pad.addonLayout == nil and tank() == "1", "a UI reading the movement stick: the filter comes out (still tank turning)")
 axisListener.left.func = nil; advance(0.1)
 check(axisInUse("LStickY") and axisInUse("LStickY").shift == 1, "...and goes back in")
+slash("stick 1")
+check(pad.addonLayout == nil and eff() == "2" and temp.GamePadTankTurnSpeed == nil and temp.GamePadRunThreshold == nil,
+	"the camera stick picked mid-steer: the filter comes out")
+slash("stick 2")
+check(axisInUse("LStickY") and axisInUse("LStickY").shift == 1 and tank() == "1", "...back in with the left stick")
+slash("ignoreforward 0")
+check(pad.addonLayout == nil and tank() == "1" and runThreshold() == "0", "turned off mid-steer: the filter comes out (still tank turning)")
+slash("ignoreforward 1")
+check(axisInUse("LStickY") and axisInUse("LStickY").shift == 1, "...on again mid-steer: back in")
 stopAll()
 check(pad.addonLayout == nil and axisInUse("LStickY") == nil and stickInUse("Movement").deadzoneY == 0.05
 	and temp.GamePadRunThreshold == nil and runThreshold() == "0.5", "stopping: the game's layout and the player's run threshold back")
-slash("stick 2")
-press(0.6)
-check(axisInUse("LStickY") and tank() == "1" and runThreshold() == "0" and eff() == "0",
-	"left stick steering: tank turning, never walking, the camera stick free, forward ignored")
-stopAll()
+-- Both sticks: with the camera stick steering too (it steers the Default way), and a nudge the filter
+-- ignores never slows the run to a walk then either.
+slash("ignoreforward 2")
+check(AutoRunSteerDB.ignoreForward == "both" and lastPrint():find("whichever stick steers", 1, true), "ignoreforward 2: " .. lastPrint())
 slash("stick 1")
+press(0.6)
+check(axisInUse("LStickY") and axisInUse("LStickY").shift == 1 and eff() == "2" and temp.GamePadTankTurnSpeed == nil
+	and runThreshold() == "0", "both sticks, the camera stick steering: forward ignored, the camera stick steers, never walking")
+slash("stick 2")
+check(axisInUse("LStickY") and axisInUse("LStickY").shift == 1 and tank() == "1" and eff() == "0",
+	"...the left stick picked mid-steer: still ignored, now tank turning")
+stopAll()
+check(pad.addonLayout == nil and runThreshold() == "0.5", "...and gone after")
+-- ...into combat with the camera stick steering: out (forward ends the run again), and the player's run
+-- threshold back, as nothing tank-turns; back in after.
+slash("stick 1"); slash("systemtext 0")
+press(0.6)
+broadcast("PLAYER_REGEN_DISABLED"); combat = true
+check(pad.addonLayout == nil and pad.blocked == 0 and eff() == "2" and temp.GamePadRunThreshold == nil,
+	"both sticks, combat starts mid-steer with the camera stick: the filter comes out, the player's run threshold back")
+combat = false; broadcast("PLAYER_REGEN_ENABLED")
+check(axisInUse("LStickY") and axisInUse("LStickY").shift == 1 and runThreshold() == "0", "...combat over: back in, never walking")
+stopAll()
+slash("stick 2"); slash("systemtext 1")
+slash("ignoreforward 1")
 -- In combat the game refuses layout changes: the filter comes out when it starts, back after.
 slash("systemtext 0")
 press(0.6)
 broadcast("PLAYER_REGEN_DISABLED"); combat = true
-check(pad.addonLayout == nil and pad.blocked == 0 and eff() == "2" and temp.GamePadRunThreshold == nil,
-	"combat starts mid-steer: the filter comes out (forward ends the run again), the run threshold the player's")
+check(pad.addonLayout == nil and pad.blocked == 0 and tank() == "1" and runThreshold() == "0",
+	"combat starts mid-steer: the filter comes out (forward ends the run again), still tank turning without walking")
 StopAutoRun()
 press(0.6)
 check(pad.addonLayout == nil and pad.blocked == 0, "steering in combat: no filter, nothing blocked")
@@ -1003,11 +1099,10 @@ slash("scheme 2")
 check(ns.Setting("scheme") == "alternative" and #printed == 1 and not printed[1]:find("default way", 1, true),
 	"Alternative picked, available: nothing to warn about")
 press(0.6)
-check(sticks() == "RStickX/PStickY LStickX/RStickY" and not (axisInUse("LStickY") or {}).shift,
-	"Ignore Left Stick Forward is the Default scheme's: with Alternative, Alternative's own layout, nothing shifted")
+check(sticks() == "LStickX/PStickY RStickX/LStickY" and not (axisInUse("LStickY") or {}).shift,
+	"Ignore Left Stick Forward is the Default scheme's: with Alternative (left stick steering), its own layout, nothing shifted")
 stopAll()
 slash("ignoreforward 0")
-slash("stick 2")
 local setsBeforeTap = pad.sets
 press(0.2)
 check(autorun and pad.addonLayout == nil and pad.sets == setsBeforeTap and temp.GamePadTankTurnSpeed == nil, "quick tap: nothing changes")
@@ -1324,6 +1419,16 @@ press(0.6)
 check(pad.addonLayout == nil and eff() == "2" and messages[#messages] == "Autorun steering on" and #messages == nMessages + 1,
 	"...the camera stick steers, and no layout")
 stopAll()
+slash("scheme 1"); slash("ignoreforward 1")
+press(0.6)
+check(pad.addonLayout == nil and eff() == "2",
+	"...nor Ignore Left Stick Forward's with the Default scheme and left stick only (the camera stick steers)")
+stopAll()
+slash("ignoreforward 2")
+press(0.6)
+check(axisInUse("LStickY") and axisInUse("LStickY").shift == 1 and eff() == "2", "...with both sticks: forward ignored")
+stopAll()
+slash("ignoreforward 0"); slash("scheme 2")
 flags.GamePadTankTurnSpeed = {}
 -- A client without the run threshold setting: tank turning and the layout still work.
 flags.GamePadRunThreshold = nil; relogin()
@@ -1343,6 +1448,13 @@ printed = {}
 slash("scheme 2")
 check(lastPrint():find("control scheme - Alternative: not available", 1, true), "picking it then says it's not available")
 slash("scheme 1")
+-- Ignore Left Stick Forward needs the layout too: without it, steering doesn't try one, and says nothing.
+slash("ignoreforward 2")
+printed = {}
+press(0.6)
+check(pad.addonLayout == nil and eff() == "2" and #printed == 0, "no layout API: Ignore Left Stick Forward isn't tried, nothing said")
+stopAll()
+slash("ignoreforward 0")
 
 -- The introduction ------------------------------------------------------------------------------
 setLayoutApi(true); relogin()

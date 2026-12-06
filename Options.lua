@@ -11,16 +11,18 @@ local ADDON_NAME, ns = ...;
 -- multiple of it.
 local HOLD_TIME = { min = 0.2, max = 2, arrow = 0.1 };
 local TURN_SPEED = { min = 0.1, max = 20, arrow = 0.5 };
--- The dropdowns' choices: the leftStick and scheme settings' values.
+-- The dropdowns' choices: the leftStick, scheme and ignoreForward settings' values.
 local STICKS = { { false, "Right stick" }, { true, "Left stick" } };
 local SCHEMES = { { ns.DEFAULT_SCHEME, "Default" }, { ns.ALTERNATIVE_SCHEME, "Alternative" } };
+local IGNORE_FORWARD = { { ns.IGNORE_FORWARD_OFF, "Off" }, { ns.IGNORE_FORWARD_LEFT, "Left stick only" },
+	{ ns.IGNORE_FORWARD_BOTH, "Both sticks" } };
 -- The chat commands and what they do, listed at the bottom of the page.
 local COMMANDS = {
 	{ "/autorunsteer", "Turn AutoRunSteer on or off" },
 	{ "/autorunsteer hold 0.8", "Hold time, 0.2 to 2 seconds" },
 	{ "/autorunsteer stick 1/2", "Steering stick: 1 = right, 2 = left" },
 	{ "/autorunsteer scheme 1/2", "Control scheme: 1 = Default, 2 = Alternative" },
-	{ "/autorunsteer ignoreforward 0/1", "Ignore Left Stick Forward: 0 = off, 1 = on" },
+	{ "/autorunsteer ignoreforward 0/1/2", "Ignore Left Stick Forward: 0 = off, 1 = left stick only, 2 = both sticks" },
 	{ "/autorunsteer turnspeed 2", "Turn speed, 0.1 to 20" },
 	{ "/autorunsteer systemtext 0/1", "Display System Text: 0 = off, 1 = on" },
 	{ "/autorunsteer intro", "Show the introduction" },
@@ -49,13 +51,14 @@ local function Refresh()
 	refreshing = false;
 	panel.StickDropdown:GenerateMenu(); -- shows the stick in use (after Defaults, say)
 	panel.SchemeDropdown:GenerateMenu();
+	panel.IgnoreForwardControl.Dropdown:GenerateMenu();
 	panel.StickNote:SetText(ns.CanSteerWithLeftStick() and "" or "The left stick isn't available on this client.");
 	ns.ShowSchemeLines(panel.DefaultLine, panel.AlternativeLine);
 	-- Ignore Left Stick Forward is the Default scheme's: greyed out with Alternative picked. (The
 	-- controller's D-pad still passes over it.)
 	local default = ns.Setting("scheme") ~= ns.ALTERNATIVE_SCHEME;
-	panel.Checks.ignoreForward:SetEnabled(default);
-	panel.Checks.ignoreForward.Label:SetFontObject(default and "GameFontHighlight" or "GameFontDisable");
+	panel.IgnoreForwardControl:SetEnabled(default);
+	panel.IgnoreForwardLabel:SetFontObject(default and "GameFontHighlight" or "GameFontDisable");
 end
 
 -- Blizzard's controller navigation lists a window's buttons when the window opens, and again only
@@ -118,7 +121,8 @@ end
 -- A setting's choices (value, label) in Blizzard's dropdown with < > steppers, as in Options (the
 -- introduction has the same ones). Its menu never opens: a menu opened by an addon taints the
 -- controller UI's focus (FrameControlsManager's MenuProxy), so a click or A picks the next choice
--- and < > step through them.
+-- and < > step through them. Greyed out (SetEnabled), it changes nothing: the controller's A still
+-- reaches it (SmartNavigation only asks a button whether it's enabled, and this is a frame).
 local function CreateChoiceDropdown(parent, key, choices)
 	local control = CreateFrame("Frame", nil, parent, "SettingsDropdownWithButtonsTemplate");
 	control.Dropdown:SetWidth(150);
@@ -132,6 +136,9 @@ local function CreateChoiceDropdown(parent, key, choices)
 		end
 	end);
 	local function NextChoice()
+		if not control.Dropdown:IsEnabled() then
+			return;
+		end
 		local next = 1;
 		for i, choice in ipairs(choices) do
 			if ns.Setting(key) == choice[1] then
@@ -265,9 +272,17 @@ local function Create()
 	frame.SchemeDropdown = schemeControl.Dropdown;
 	frame.DefaultLine = Text("", "GameFontHighlightSmall", x + 4, Row(16));
 	frame.AlternativeLine = Text("", "GameFontDisableSmall", x + 4, Row(26));
-	local ignoreForward = Check("ignoreForward", "Ignore Left Stick Forward (Default scheme)", "Pushing the left stick "
-		.. "forward doesn't end a steered run; pulling it back about a third still does. Not in combat (/autorunsteer "
-		.. "ignoreforward 0/1)");
+	-- (Its label is two lines: on one, it wouldn't fit beside the dropdown.)
+	local forwardY = Row(36);
+	frame.IgnoreForwardLabel = Text("Ignore Left Stick Forward", "GameFontHighlight", x + 4, forwardY - 6);
+	Text("(Default scheme)", "GameFontDisableSmall", x + 4, forwardY - 22);
+	local forwardControl = CreateChoiceDropdown(frame, "ignoreForward", IGNORE_FORWARD);
+	forwardControl:SetPoint("TOPLEFT", x + 172, forwardY + 6);
+	Describe(forwardControl.Dropdown, "Pushing the left stick forward doesn't end a steered run; pulling it back about a "
+		.. "third still does. Left stick only: while the left stick steers. Both sticks: whichever stick steers (with the "
+		.. "camera stick steering, forward works again once you stop moving). Default scheme, not in combat "
+		.. "(/autorunsteer ignoreforward 0/1/2).");
+	frame.IgnoreForwardControl = forwardControl;
 	local speed = Slider("tankTurnSpeed", "Turn speed", "How fast you turn while steering, with either stick (/autorunsteer turnspeed).",
 		TURN_SPEED, function(speed) return ("%.1f"):format(speed); end);
 	local systemText = Check("systemText", "Display System Text",
@@ -289,7 +304,7 @@ local function Create()
 		Text(command[1], "GameFontNormalSmall", x + 4, top);
 		Text(command[2], "GameFontHighlightSmall", x + 190, top);
 	end
-	frame.NavRows = { { enable }, { hold.Back, hold.Forward }, { stickControl }, { schemeControl }, { ignoreForward },
+	frame.NavRows = { { enable }, { hold.Back, hold.Forward }, { stickControl }, { schemeControl }, { forwardControl },
 		{ speed.Back, speed.Forward }, { systemText }, { intro } };
 
 	WatchNavigation(frame);

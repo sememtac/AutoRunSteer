@@ -1,5 +1,15 @@
 # AutoRunSteer
 
+## v1.6.2
+
+- Ignore Left Stick Forward is a dropdown now: Off, Left stick only (while the left stick steers) or
+  Both sticks (whichever stick steers); `/autorunsteer ignoreforward 0`, `1` or `2`. If you had it
+  on, it's Left stick only.
+- Fixed: with the camera stick steering, Ignore Left Stick Forward could leave you stuck in the run:
+  the left stick is the one you move with then, and its forward stayed ignored until you came to a
+  full stop. Left stick only leaves the camera stick's steering alone; pick Both sticks to have it
+  there too.
+
 ## v1.6.1
 
 - New, off by default: Ignore Left Stick Forward, in Options → AddOns → AutoRunSteer

@@ -32,7 +32,8 @@ If you'd rather steer with one hand, set **Steering stick** to *Left stick* in O
 AutoRunSteer, or type `/autorunsteer stick 2`. While you steer, left/right on the left stick then
 turns your character instead of strafing, and turning never slows you to a walk. The camera stick
 only moves the camera, in combat too, so you can look around while you run. Pushing or pulling the
-left stick still stops the run, as it does without steering, so keep your thumb level as you turn.
+left stick still stops the run, as it does without steering, so keep your thumb level as you turn
+(or set Ignore Left Stick Forward, below).
 
 With autorun on the left stick click, it all works with the left hand: hold the click to start
 steering, push the stick sideways to steer, click again to stop.
@@ -43,11 +44,13 @@ Pick one under **Control scheme** in Options → AddOns → AutoRunSteer or the 
 `/autorunsteer scheme 1` (Default) or `/autorunsteer scheme 2` (Alternative):
 
 - **Default** (as in 1.4): your controls stay the game's, so pressing the left stick forward or back,
-  or clicking it, disengages autorun, as it does without steering. Turn on **Ignore Left Stick
-  Forward** (off by default, or `/autorunsteer ignoreforward 1`) and pushing the left stick forward
-  no longer ends a steered run (nor slows it to a walk); pulling it back about a third still does. It works through a
-  controller layout while you steer, so not in combat (the game doesn't let addons change the
-  layout then).
+  or clicking it, disengages autorun, as it does without steering. Set **Ignore Left Stick Forward**
+  (off by default) to *Left stick only* (`/autorunsteer ignoreforward 1`) and, while the left stick
+  steers, pushing it forward no longer ends the run (nor slows it to a walk); pulling it back about a
+  third still does. *Both sticks* (`2`) does the same whichever stick steers - but with the camera
+  stick steering, the left stick is the one you move with, and its forward only works again once
+  you stop moving. It works through a controller layout while you steer, so not in combat (the game
+  doesn't let addons change the layout then).
 - **Alternative** (as in 1.5): only autorun again (pressing the left stick down) disengages autorun,
   and no stick moves you while you steer. Left/right on the steering stick turns you and its up/down
   aims the camera; left/right on the other stick orbits the camera (the left stick when the camera
@@ -92,7 +95,7 @@ says so.
 | `/autorunsteer hold 0.8` | How long to hold the button before steering kicks in (0.2 – 2 seconds, default 0.5) |
 | `/autorunsteer stick 1` / `2` | Steering stick: 1 = right (the default), 2 = left (`leftstick on` / `off` from 1.4 still works) |
 | `/autorunsteer scheme 1` / `2` | Control scheme: 1 = Default (the default), 2 = Alternative |
-| `/autorunsteer ignoreforward 0` / `1` | Ignore Left Stick Forward (Default scheme): 0 = off (the default), 1 = on |
+| `/autorunsteer ignoreforward 0` / `1` / `2` | Ignore Left Stick Forward (Default scheme): 0 = off (the default), 1 = left stick only (while it steers), 2 = both sticks (whichever steers) |
 | `/autorunsteer turnspeed 2` | How fast you turn while steering, with either stick (0.1 – 20, default 1) |
 | `/autorunsteer systemtext 0` / `1` | Display System Text: AutoRunSteer's own messages in chat (combat, the controller layout, what this client can't do), 0 = off (the default), 1 = on. Chat commands always answer |
 | `/autorunsteer status` | Show the current state and which button it sees bound to autorun |
@@ -140,18 +143,24 @@ In game, before a release (`/console scriptErrors 1` and `/console taintLog 1` f
    steering) or does nothing (camera stick steering); no stick ends the run; steering and orbiting come
    back when it closes. Into combat mid-steer: one chat note, steering the default way, the layout back
    after combat. Switch the scheme mid-steer both ways. After stopping, `status` shows `layout=nil`.
-5. Ignore Left Stick Forward (`/autorunsteer ignoreforward 1`), Default scheme, with each stick:
-   steering, the character doesn't creep or strafe with the left stick at rest; a forward push does
-   nothing, a diagonal only strafes (or turns), a pull back of about a third stops the run; with the
-   left stick steering, the camera stick still only moves the camera. Into combat mid-steer: forward
-   stops the run again, and works again after. After stopping, `status` shows `layout=nil`.
-6. `stick`, `scheme`, `ignoreforward`, `systemtext` and a bare `/autorunsteer` each flip, then flip back; a wrong number
-   (`stick 3`) says which it takes; 1.4's `leftstick on` / `off` still works.
+5. Ignore Left Stick Forward, Default scheme. Left stick only (`/autorunsteer ignoreforward 1`), the
+   left stick steering: the character doesn't creep or turn with the stick at rest; a forward push
+   does nothing, a diagonal only turns, a pull back of about a third stops the run; the camera stick
+   still only moves the camera. Into combat mid-steer: forward stops the run again, and works again
+   after. After stopping, `status` shows `layout=nil`. Left stick only with the camera stick steering:
+   forward ends the run as usual, and `status` mid-steer shows `layout=nil`. Both sticks
+   (`ignoreforward 2`), the camera stick steering: a forward push does nothing, a diagonal only
+   strafes, a slight push never slows the run to a walk, a pull back of about a third stops it, and
+   forward works again once you stop moving.
+6. `stick`, `scheme`, `systemtext` and a bare `/autorunsteer` each flip, then flip back, and `ignoreforward` steps
+   through off, left stick only and both sticks; a wrong number (`stick 3`) says which it takes; 1.4's `leftstick on`
+   / `off` still works.
 7. The options page with the controller: the D-pad goes down Enable, hold time, steering stick,
    control scheme, Ignore Left Stick Forward, turn speed, Display System Text, Show Introduction and reaches every control,
    including the sliders' < >
    arrows (A steps); A on a dropdown picks the next choice without opening a menu, and the scheme
-   lines under the control scheme dropdown swap which is bright;
+   lines under the control scheme dropdown swap which is bright; with Alternative picked, the Ignore
+   Left Stick Forward dropdown is greyed out and A on it changes nothing;
    and after toggling, stepping, Defaults and closing with B, the interact icon and RB targeting
    still work.
 8. The introduction: `/run AutoRunSteerDB.introSeen = nil`, then log out and in: it shows after 3
